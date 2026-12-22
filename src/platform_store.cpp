@@ -18,6 +18,11 @@ constexpr std::size_t max_chunk = 16 * 1024;
 constexpr std::size_t max_log = 1024 * 1024;
 const std::string state_with_lease =
     "CASE WHEN state=1 AND lease_until<=UTC_TIMESTAMP(6) THEN 4 ELSE state END";
+constexpr char attempt_columns[] =
+    "a.id,a.task_id,a.state,a.worker,a.exit_code,OCTET_LENGTH(a.log_bytes),"
+    "DATE_FORMAT(a.created_at,'%Y-%m-%dT%H:%i:%s.%fZ'),"
+    "DATE_FORMAT(a.started_at,'%Y-%m-%dT%H:%i:%s.%fZ'),"
+    "DATE_FORMAT(a.finished_at,'%Y-%m-%dT%H:%i:%s.%fZ')";
 
 using Field = std::optional<std::string>;
 using Row = std::vector<Field>;
@@ -152,6 +157,11 @@ void describe_attempt(p::Attempt& attempt, const Row& row, std::size_t from = 0)
     if (row.at(from + 3)) attempt.set_worker(value(row, from + 3));
     if (row.at(from + 4)) attempt.set_exit_code(std::stoi(value(row, from + 4)));
     attempt.set_log_size(number(row, from + 5));
+    attempt.set_queued_at_utc(value(row, from + 6));
+    if (row.at(from + 7)) attempt.set_started_at_utc(value(row, from + 7));
+    if (row.at(from + 8)) attempt.set_finished_at_utc(value(row, from + 8));
+    if (attempt.state() == p::UNKNOWN) attempt.set_end_reason(p::LEASE_EXPIRED);
+    else if (attempt.has_exit_code()) attempt.set_end_reason(p::PROCESS_EXITED);
 }
 
 }  // namespace
@@ -366,9 +376,9 @@ private:
         task.set_id(task_id);
         task.set_template_name(value(tasks.front(), 0));
         task.set_environment(value(tasks.front(), 1));
-        const auto attempts = db_.query("SELECT id,task_id,state,worker,exit_code,OCTET_LENGTH(log_bytes) "
-                                        "FROM attempts WHERE task_id=" + decimal(task_id) +
-                                        " ORDER BY id DESC LIMIT 100");
+        const auto attempts = db_.query(std::string("SELECT ") + attempt_columns +
+                                        " FROM attempts a WHERE a.task_id=" + decimal(task_id) +
+                                        " ORDER BY a.id DESC LIMIT 100");
         for (const auto& row : attempts) describe_attempt(*task.add_attempts(), row);
         return reply;
     }
@@ -424,8 +434,8 @@ private:
     }
 
     p::Reply list() {
-        const auto rows = db_.query("SELECT t.id,t.template_name,t.environment,a.id,a.task_id,a.state,a.worker,"
-                                    "a.exit_code,OCTET_LENGTH(a.log_bytes) FROM tasks t JOIN attempts a ON "
+        const auto rows = db_.query(std::string("SELECT t.id,t.template_name,t.environment,") + attempt_columns +
+                                    " FROM tasks t JOIN attempts a ON "
                                     "a.id=(SELECT MAX(last.id) FROM attempts last WHERE last.task_id=t.id) "
                                     "ORDER BY t.id DESC LIMIT 50");
         p::Reply reply;

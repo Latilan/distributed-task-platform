@@ -118,6 +118,7 @@ def run(build, work, verify, benchmark):
             for task, attempt, worker in selected:
                 status = until(lambda: text if "state=SUCCEEDED" in (text := ctl("status", task)) else None)
                 assert f"worker={worker}" in status, status
+                assert re.search(r"queued=\S+Z started=\S+Z finished=\S+Z end_reason=PROCESS_EXITED", status), status
                 log = ctl("logs", attempt)
                 assert "PASS echo payload 65536 bytes" in log, log
                 print(status + log, end="")
@@ -132,7 +133,9 @@ def run(build, work, verify, benchmark):
 
         with ExitStack() as processes:
             start_server(processes, "restart")
-            assert "state=QUEUED" in ctl("status", waiting_task)
+            waiting_status = ctl("status", waiting_task)
+            assert "state=QUEUED" in waiting_status and "queued=" in waiting_status, waiting_status
+            assert "started=" not in waiting_status and "finished=" not in waiting_status, waiting_status
             assert "state=SUCCEEDED" in ctl("status", task)
             assert "Log retained" in ctl("comments", attempt)
             assert "PASS echo payload 65536 bytes" in ctl("logs", attempt)

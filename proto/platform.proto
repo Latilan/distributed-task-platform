@@ -27,6 +27,12 @@ enum State {
   UNKNOWN = 4;
 }
 
+enum AttemptEndReason {
+  END_REASON_UNSPECIFIED = 0;
+  PROCESS_EXITED = 1;
+  LEASE_EXPIRED = 2;
+}
+
 enum Outcome {
   OK = 0;
   INVALID = 1;
@@ -58,6 +64,10 @@ message Attempt {
   string worker = 4;
   optional int32 exit_code = 5;
   uint64 log_size = 6;
+  string queued_at_utc = 7;
+  optional string started_at_utc = 8;
+  optional string finished_at_utc = 9;
+  AttemptEndReason end_reason = 10;
 }
 
 message Task {

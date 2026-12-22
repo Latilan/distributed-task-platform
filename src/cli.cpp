@@ -20,6 +20,12 @@ p::Reply invoke(const platform::RpcClient& client, const p::Request& request) {
     return reply;
 }
 
+void print_end_reason(std::ostream& output, p::AttemptEndReason reason) {
+    if (reason == p::END_REASON_UNSPECIFIED) return;
+    output << " end_reason=" << p::AttemptEndReason_Name(reason);
+    if (reason == p::LEASE_EXPIRED) output << " (worker heartbeat expired; result unknown)";
+}
+
 bool stream_logs(const platform::RpcClient& client, std::uint64_t attempt, std::uint64_t& offset) {
     p::Request request;
     request.set_op(p::LOGS);
@@ -50,7 +56,9 @@ void watch(const platform::RpcClient& client, std::uint64_t task_id) {
             attempt_id = attempt.id();
             state = attempt.state();
             std::cerr << "task=" << task_id << " attempt=" << attempt_id << " state=" << p::State_Name(state)
-                      << " worker=" << (attempt.worker().empty() ? "-" : attempt.worker()) << '\n';
+                      << " worker=" << (attempt.worker().empty() ? "-" : attempt.worker());
+            print_end_reason(std::cerr, attempt.end_reason());
+            std::cerr << '\n';
         }
         while (stream_logs(client, attempt_id, offset)) {}
         // The returned status precedes the log read. Terminal state guarantees no more writes.
@@ -58,11 +66,17 @@ void watch(const platform::RpcClient& client, std::uint64_t task_id) {
     }
 }
 
-void print_attempt(const p::Attempt& attempt) {
+void print_attempt(const p::Attempt& attempt, bool show_timeline) {
     std::cout << " attempt=" << attempt.id() << " state=" << p::State_Name(attempt.state());
     if (!attempt.worker().empty()) std::cout << " worker=" << attempt.worker();
     if (attempt.has_exit_code()) std::cout << " exit=" << attempt.exit_code();
     std::cout << " log_bytes=" << attempt.log_size() << '\n';
+    if (!show_timeline || attempt.queued_at_utc().empty()) return;
+    std::cout << "  queued=" << attempt.queued_at_utc();
+    if (attempt.has_started_at_utc()) std::cout << " started=" << attempt.started_at_utc();
+    if (attempt.has_finished_at_utc()) std::cout << " finished=" << attempt.finished_at_utc();
+    print_end_reason(std::cout, attempt.end_reason());
+    std::cout << '\n';
 }
 
 }  // namespace
@@ -115,7 +129,7 @@ int main(int argc, char** argv) {
         for (const auto& task : reply.tasks()) {
             std::cout << "task=" << task.id() << " template=" << task.template_name() << " environment="
                       << task.environment() << '\n';
-            for (const auto& attempt : task.attempts()) print_attempt(attempt);
+            for (const auto& attempt : task.attempts()) print_attempt(attempt, request.op() == p::STATUS);
         }
         if (request.op() == p::COMMENT) std::cout << "comment=" << reply.offset() << '\n';
         while (request.op() == p::COMMENTS) {

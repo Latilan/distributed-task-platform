@@ -46,6 +46,11 @@ int main(int argc, char** argv) {
         submit.set_template_name("rpc-regression");
         submit.set_environment("fault-test");
         const auto job = successful(client, submit);
+        const auto queued_reply = status(client, job.task_id());
+        const auto& queued = queued_reply.tasks(0).attempts(0);
+        check(!queued.queued_at_utc().empty() && queued.queued_at_utc().back() == 'Z' &&
+              !queued.has_started_at_utc() && !queued.has_finished_at_utc() &&
+              queued.end_reason() == p::END_REASON_UNSPECIFIED, "queued attempt timeline is incorrect");
 
         p::Request subscribe;
         subscribe.set_op(p::WATCH);
@@ -75,7 +80,11 @@ int main(int argc, char** argv) {
               (right.attempt_id() == job.attempt_id() && left.attempt_id() == 0), "duplicate claim");
         const auto& winner = left.attempt_id() ? alpha : bravo;
         const auto& other = left.attempt_id() ? bravo : alpha;
-        check(update.get().tasks(0).attempts(0).state() == p::RUNNING, "missing change in subscription");
+        const auto update_reply = update.get();
+        const auto& running = update_reply.tasks(0).attempts(0);
+        check(running.state() == p::RUNNING && running.has_started_at_utc() &&
+              running.started_at_utc() >= queued.queued_at_utc() && !running.has_finished_at_utc() &&
+              running.end_reason() == p::END_REASON_UNSPECIFIED, "running attempt timeline is incorrect");
         check(successful(client, winner).attempt_id() == job.attempt_id(), "lost claim reply changed assignment");
         std::cout << "PASS two contenders, one assignment, replayed claim and live status notification\n";
 
@@ -118,6 +127,14 @@ int main(int argc, char** argv) {
         check(task.attempts_size() == 2 && task.attempts(0).state() == p::FAILED &&
               task.attempts(0).exit_code() == 17 && task.attempts(1).state() == p::UNKNOWN,
               "unexpected attempt history");
+        const auto& failed = task.attempts(0);
+        const auto& expired = task.attempts(1);
+        check(failed.end_reason() == p::PROCESS_EXITED && failed.has_finished_at_utc() &&
+              failed.finished_at_utc() >= failed.started_at_utc() &&
+              expired.end_reason() == p::LEASE_EXPIRED && expired.has_finished_at_utc() &&
+              expired.finished_at_utc() >= expired.started_at_utc() &&
+              failed.queued_at_utc() >= expired.finished_at_utc() && !expired.has_exit_code(),
+              "retry or expired attempt timeline is incorrect");
         p::Request logs;
         logs.set_op(p::LOGS);
         logs.set_attempt_id(job.attempt_id());

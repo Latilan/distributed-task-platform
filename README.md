@@ -70,6 +70,8 @@ python3 scripts/local_mysql.py
 
 `status`、`watch` 和 `retry` 使用任务 ID。`logs`、`comment` 和 `comments` 使用一次执行的 ID。从 `status` 可以查到一个任务下的执行 ID。命令 `retry <任务 ID>` 只接受最近一次执行为 `FAILED` 或 `UNKNOWN` 的任务，并创建一条新的排队记录。结束时用 Ctrl+C 停止各个进程。MySQL 数据保留，下一次启动后可以继续查询。
 
+`status` 按执行记录显示排队、开始和结束时间，均为 UTC（带 `Z`）。未发生的阶段不会填入时间。`PROCESS_EXITED` 表示收到了进程退出结果。`LEASE_EXPIRED` 表示 Worker 心跳过期，所显示的结束时间是调度服务记录「结果未知」的时间。
+
 ## 任务与故障
 
 | 情况 | 平台行为 |
