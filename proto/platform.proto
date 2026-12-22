@@ -1,0 +1,96 @@
+syntax = "proto3";
+package taskplatform;
+
+enum Operation {
+  UNSPECIFIED = 0;
+  ECHO = 1;
+  SUBMIT = 2;
+  CLAIM = 3;
+  HEARTBEAT = 4;
+  APPEND_LOG = 5;
+  FINISH = 6;
+  STATUS = 7;
+  LOGS = 8;
+  RETRY = 9;
+  COMMENT = 10;
+  COMMENTS = 11;
+  LIST = 12;
+  WORKERS = 13;
+  WATCH = 14;
+}
+
+enum State {
+  QUEUED = 0;
+  RUNNING = 1;
+  SUCCEEDED = 2;
+  FAILED = 3;
+  UNKNOWN = 4;
+}
+
+enum Outcome {
+  OK = 0;
+  INVALID = 1;
+  NOT_FOUND = 2;
+  CONFLICT = 3;
+  INTERNAL = 4;
+}
+
+message Request {
+  Operation op = 1;
+  uint64 task_id = 2;
+  uint64 attempt_id = 3;
+  string template_name = 4;
+  string environment = 5;
+  string worker = 6;
+  string session = 7;
+  uint64 offset = 8;
+  int32 exit_code = 9;
+  string author = 10;
+  string comment = 11;
+  bytes data = 12;
+  optional State known_state = 13;
+}
+
+message Attempt {
+  uint64 id = 1;
+  uint64 task_id = 2;
+  State state = 3;
+  string worker = 4;
+  optional int32 exit_code = 5;
+  uint64 log_size = 6;
+}
+
+message Task {
+  uint64 id = 1;
+  string template_name = 2;
+  string environment = 3;
+  repeated Attempt attempts = 4;
+}
+
+message Comment {
+  uint64 id = 1;
+  uint64 attempt_id = 2;
+  string author = 3;
+  string body = 4;
+  string created_at = 5;
+}
+
+message Worker {
+  string name = 1;
+  string environment = 2;
+  bool online = 3;
+  uint64 attempt_id = 4;
+}
+
+message Reply {
+  Outcome outcome = 1;
+  string message = 2;
+  uint64 task_id = 3;
+  uint64 attempt_id = 4;
+  string template_name = 5;
+  uint64 offset = 6;
+  bytes data = 7;
+  repeated Task tasks = 8;
+  repeated Comment comments = 9;
+  repeated Worker workers = 10;
+}

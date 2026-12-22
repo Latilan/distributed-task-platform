@@ -1,0 +1,39 @@
+# 从一次真实任务开始读代码
+
+先跑 README 中的演示，记下它输出的两个编号。任务 ID 代表「我要做的事」，执行 ID 代表「具体哪一次尝试」。重跑同一个任务时，任务 ID 保持不变，执行 ID 会增加。
+
+| 顺序 | 看哪里 | 实际去验证什么 |
+|---|---|---|
+| 1 | [CLI](../src/cli.cpp)、[协议定义](../proto/platform.proto) | 从 `taskctl submit linux` 找到 `SUBMIT` 请求，看环境标签如何进入请求，返回的两个 ID 如何显示。 |
+| 2 | [MySQL 表](../sql/schema.sql)、[任务数据和状态](../src/platform_store.cpp) | 跟着 `submit` 和 `claim` 看任务如何落库、怎样锁定一条待执行记录。再看 `retry` 为什么新增执行记录。 |
+| 3 | [Worker](../src/worker.cpp)、[回归程序](../src/regression.cpp) | 找到子进程启动、标准输出管道、退出码、心跳和日志偏移。对照演示里打印的 6 个数据大小。 |
+| 4 | [RPC](../src/rpc.cpp)、[网络缓冲区](../src/network_buffer.cpp) | 跟踪一次请求如何编码成长度头和 Protobuf，如何累计分段到达的数据，再从 `epoll` 事件中写回响应。 |
+| 5 | [调度入口](../src/server.cpp)、[CLI 的 watch](../src/cli.cpp) | 状态与日志还没变化时，服务端保留这个请求。用 `watch` 观察一次真实任务从排队到结束。 |
+| 6 | [故障场景测试](../tests/scenario_test.cpp)、[启动脚本](../scripts/run_demo.py) | 看两个测试客户端同时领取时的断言，再跟到心跳停止、结果未知、创建新执行和拒绝旧回报。启动脚本另外用两个真实 Worker 完成任务。 |
+
+## 和课程 7、8、9 的关系
+
+- **7 集群聊天**提供任务内实时更新的思路。这里以执行 ID 为讨论范围，用 MySQL 保存留言，用 RPC 长轮询让命令行收到状态变化。
+- **8 RPC 框架**提供 Protobuf 请求封装和方法分发的思路。这里把请求和响应都改为 4 字节网络序长度加完整消息，使用任务命令分发并设定超时。两套程序的线上协议不同，当前项目使用自己的 RPC 实现和固定地址。
+- **9 手写 Muduo**提供 epoll 事件循环和 `Buffer::readFd` 双缓冲 `readv` 的思路。当前版本把它们改写为独立的 `RpcServer` 和有大小上限的 `NetworkBuffer`，实际用于 `platformd`。事件循环目前是单线程，各条连接可以独立前进，数据库操作由这个线程同步完成。
+
+### 在 Cursor 里对照课程源码
+
+课程资料在项目的上一级目录。项目 8 打开 [mprpc 项目代码.zip](<../../8.【高级】C++项目-实现分布式网络通信框架-rpc通信原理/资料 (3)/C  实现分布式网络通信框架项目资料/C++实现分布式网络通信框架项目资料/mprpc项目代码.zip>)，项目 9 打开 [mymuduo.zip](<../../9.【高级】手写C++ Muduo网络库项目-掌握高性能网络库实现原理/资料 (4)/muduo项目资料/muduo项目资料/mymuduo.zip>)。解压到项目目录之外，在 Cursor 里用分栏同时打开课程文件和本项目文件。
+
+| 想弄懂什么 | 课程源码入口 | 本项目对应位置与取舍 |
+|---|---|---|
+| 客户端如何完成一次调用 | `mprpc/src/mprpcchannel.cc` 的 `MprpcChannel::CallMethod` | [RpcClient::call](../src/rpc.cpp#L248) 同样走序列化、连接、发送和接收的顺序。这里给整个调用设定截止时间，读完响应长度和完整正文后再解析。 |
+| 服务端怎样拆包和分发 | `mprpc/src/rpcprovider.cc` 的 `RpcProvider::OnMessage` 和 `mprpc/src/rpcheader.proto` | [read_request](../src/rpc.cpp#L146) 在缓冲区积累出完整的一帧后解析 [Request](../proto/platform.proto)，再由 [PlatformStore](../src/platform_store.cpp#L166) 按任务命令分发。两边的消息格式不同。 |
+| epoll 怎样把事件交给连接 | `mymuduo/EventLoop.cc` 的 `EventLoop::loop`、`mymuduo/EPollPoller.cc` 的 `EPollPoller::poll`，以及 `mymuduo/TcpServer.cc` 的 `TcpServer::newConnection` | [RpcServer::run](../src/rpc.cpp#L295) 把接收连接、读取请求和发送响应放在一个事件循环里。课程源码还能继续追踪 `Channel` 和连接分配到 I/O 线程的过程。 |
+| `readv` 的两块缓冲各做什么 | `mymuduo/Buffer.cc` 的 `Buffer::readFd` | [NetworkBuffer::read_from](../src/network_buffer.cpp#L14) 同样先把数据读到现有空间，装不下的部分读到临时缓冲，再合并。这里还给单帧缓冲设了上限。 |
+
+先对照前两行，再看 [分段收发测试](../tests/rpc_test.cpp#L30)。它把一条请求拆开发送，最后检查收到的响应和原数据是否一致。当前平台使用 Ubuntu 安装的 Protobuf 和固定地址，课程归档里的 Protobuf 源码和 ZooKeeper 用于对照学习。
+
+## 可以逐步接手的改动
+
+1. 在回归程序里增加一种数据长度，验证新日志出现在任务记录中。
+2. 在命令行打印出距最后一次心跳的时间，追踪数据库、协议和界面三个修改点。
+3. 写一个新的固定测试模板，明确它在 Worker 超时之后会怎样结束，再把模板名和结果显示接入平台。
+
+简历中优先写你能独立复现和解释的实现与后续改动。故障演示的关键问题是心跳消失时平台知道什么、怎样保证旧执行的回报不会写到新执行上。

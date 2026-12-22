@@ -1,0 +1,131 @@
+#include "rpc.hpp"
+
+#include <chrono>
+#include <future>
+#include <iostream>
+#include <stdexcept>
+#include <thread>
+
+namespace p = taskplatform;
+using namespace std::chrono_literals;
+
+namespace {
+
+void check(bool condition, const char* explanation) {
+    if (!condition) throw std::runtime_error(explanation);
+}
+
+p::Request worker_request(p::Operation operation, const p::Request& identity, std::uint64_t attempt = 0) {
+    auto request = identity;
+    request.set_op(operation);
+    request.set_attempt_id(attempt);
+    return request;
+}
+
+p::Reply successful(const platform::RpcClient& client, const p::Request& request) {
+    auto reply = client.call(request);
+    platform::require_success(reply);
+    return reply;
+}
+
+p::Reply status(const platform::RpcClient& client, std::uint64_t task) {
+    p::Request request;
+    request.set_op(p::STATUS);
+    request.set_task_id(task);
+    return successful(client, request);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        if (argc != 2) throw std::invalid_argument("usage: scenario_test <port>");
+        const platform::RpcClient client("127.0.0.1", platform::parse_port(argv[1]));
+        p::Request submit;
+        submit.set_op(p::SUBMIT);
+        submit.set_template_name("rpc-regression");
+        submit.set_environment("fault-test");
+        const auto job = successful(client, submit);
+
+        p::Request subscribe;
+        subscribe.set_op(p::WATCH);
+        subscribe.set_task_id(job.task_id());
+        subscribe.set_attempt_id(job.attempt_id());
+        subscribe.set_known_state(p::QUEUED);
+        auto update = std::async(std::launch::async, [&] { return successful(client, subscribe); });
+        check(update.wait_for(110ms) == std::future_status::timeout, "subscription returned before a change");
+
+        p::Request alpha;
+        alpha.set_op(p::CLAIM);
+        alpha.set_worker("probe-a");
+        alpha.set_session("session-a");
+        alpha.set_environment("fault-test");
+        auto bravo = alpha;
+        bravo.set_worker("probe-b");
+        bravo.set_session("session-b");
+        // Release both clients together, each with its own TCP connection.
+        std::promise<void> start;
+        const auto go = start.get_future().share();
+        auto race_left = std::async(std::launch::async, [&] { go.wait(); return successful(client, alpha); });
+        auto race_right = std::async(std::launch::async, [&] { go.wait(); return successful(client, bravo); });
+        start.set_value();
+        const auto left = race_left.get();
+        const auto right = race_right.get();
+        check((left.attempt_id() == job.attempt_id() && right.attempt_id() == 0) ||
+              (right.attempt_id() == job.attempt_id() && left.attempt_id() == 0), "duplicate claim");
+        const auto& winner = left.attempt_id() ? alpha : bravo;
+        const auto& other = left.attempt_id() ? bravo : alpha;
+        check(update.get().tasks(0).attempts(0).state() == p::RUNNING, "missing change in subscription");
+        check(successful(client, winner).attempt_id() == job.attempt_id(), "lost claim reply changed assignment");
+        std::cout << "PASS two contenders, one assignment, replayed claim and live status notification\n";
+
+        auto wrong = worker_request(p::HEARTBEAT, other, job.attempt_id());
+        check(client.call(wrong).outcome() == p::CONFLICT, "unowned heartbeat accepted");
+        successful(client, worker_request(p::HEARTBEAT, winner, job.attempt_id()));
+        auto append = worker_request(p::APPEND_LOG, winner, job.attempt_id());
+        append.set_data("before disconnect\n");
+        const auto log_end = successful(client, append).offset();
+        check(successful(client, append).offset() == log_end, "duplicate append changed offset");
+        append.set_data("different data");
+        check(client.call(append).outcome() == p::CONFLICT, "conflicting log data was accepted");
+
+        const auto deadline = std::chrono::steady_clock::now() + 9s;
+        while (status(client, job.task_id()).tasks(0).attempts(0).state() == p::RUNNING &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(100ms);
+        }
+        check(status(client, job.task_id()).tasks(0).attempts(0).state() == p::UNKNOWN, "lease did not expire safely");
+
+        p::Request retry;
+        retry.set_op(p::RETRY);
+        retry.set_task_id(job.task_id());
+        const auto new_run = successful(client, retry);
+        check(new_run.attempt_id() != job.attempt_id(), "retry did not get a new execution ID");
+        check(successful(client, other).attempt_id() == new_run.attempt_id(), "retry was not assignable");
+
+        auto late = worker_request(p::FINISH, winner, job.attempt_id());
+        late.set_exit_code(0);
+        check(client.call(late).outcome() == p::CONFLICT, "expired worker completed an old attempt");
+        auto finish = worker_request(p::FINISH, other, new_run.attempt_id());
+        finish.set_exit_code(17);
+        successful(client, finish);
+        successful(client, finish);
+        finish.set_exit_code(0);
+        check(client.call(finish).outcome() == p::CONFLICT, "terminal result was overwritten");
+
+        const auto result = status(client, job.task_id());
+        const auto& task = result.tasks(0);
+        check(task.attempts_size() == 2 && task.attempts(0).state() == p::FAILED &&
+              task.attempts(0).exit_code() == 17 && task.attempts(1).state() == p::UNKNOWN,
+              "unexpected attempt history");
+        p::Request logs;
+        logs.set_op(p::LOGS);
+        logs.set_attempt_id(job.attempt_id());
+        check(successful(client, logs).data() == "before disconnect\n", "lost or duplicated log bytes");
+        std::cout << "PASS lost heartbeat => UNKNOWN; retained logs, isolated retry and rejected late result\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
