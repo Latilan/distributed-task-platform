@@ -7,11 +7,10 @@ import math
 import os
 from pathlib import Path
 import re
-import socket
 import subprocess
 from tempfile import TemporaryDirectory
 
-from demo_helpers import managed_process, until
+from demo_helpers import managed_process, start_server, until
 from local_mysql import LocalMysql, ROOT
 
 
@@ -44,43 +43,12 @@ def run_benchmark(database, processes, build, work, port, submit, size):
 
 def run(build, work, verify, benchmark):
     with LocalMysql(work / "mysql") as database:
-        with socket.socket() as ephemeral:
-            ephemeral.bind(("127.0.0.1", 0))
-            port = str(ephemeral.getsockname()[1])
-
-        def ctl(*arguments):
-            result = subprocess.run([build / "taskctl", "127.0.0.1", port, *arguments],
-                                    text=True, capture_output=True, timeout=10)
-            if result.returncode:
-                raise RuntimeError(result.stderr.strip())
-            return result.stdout
-
-        def ready():
-            try:
-                ctl("list")
-            except RuntimeError:
-                return False
-            return True
-
-        def submit(environment):
-            result = ctl("submit", environment)
-            match = re.fullmatch(r"task=(\d+) attempt=(\d+)\s*", result)
-            if not match:
-                raise AssertionError(result)
-            return match.groups()
-
-        def start_server(stack, suffix):
-            server = stack.enter_context(managed_process(
-                [build / "platformd", database.socket, port, "5"], work / f"server-{suffix}.log"))
-            until(lambda: server.poll() is None and ready())
-            return server
-
         with ExitStack() as processes:
-            start_server(processes, "first")
-            waiting_task, _ = submit("waiting")
+            _, port, ctl = start_server(processes, build, database, work / "server-first.log")
+            waiting_task, _ = ctl.submit("waiting")
             selected = []
             for worker, environment in (("worker-a", "linux-a"), ("worker-b", "linux-b")):
-                task, attempt = submit(environment)
+                task, attempt = ctl.submit(environment)
                 processes.enter_context(managed_process(
                     [build / "platform_worker", "127.0.0.1", port, worker, environment], work / f"{worker}.log"))
                 selected.append((task, attempt, worker))
@@ -98,10 +66,10 @@ def run(build, work, verify, benchmark):
                 subprocess.run([build / "scenario_test", port], check=True, timeout=30)
             print(ctl("workers"), end="")
             if benchmark:
-                run_benchmark(database, processes, build, work, port, submit, benchmark)
+                run_benchmark(database, processes, build, work, port, ctl.submit, benchmark)
 
         with ExitStack() as processes:
-            start_server(processes, "restart")
+            _, _, ctl = start_server(processes, build, database, work / "server-restart.log")
             waiting_status = ctl("status", waiting_task)
             assert "state=QUEUED" in waiting_status and "queued=" in waiting_status, waiting_status
             assert "started=" not in waiting_status and "finished=" not in waiting_status, waiting_status

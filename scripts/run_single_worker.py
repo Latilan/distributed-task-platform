@@ -4,10 +4,9 @@
 import argparse
 from pathlib import Path
 import re
-import subprocess
 from tempfile import TemporaryDirectory
 
-from demo_helpers import managed_process, until
+from demo_helpers import TaskClient, managed_process, until
 
 
 def run(build, work):
@@ -20,20 +19,8 @@ def run(build, work):
 
         port = until(ready).group(1)
 
-        def ctl(*args):
-            result = subprocess.run([build / "taskctl", "127.0.0.1", port, *args],
-                                    capture_output=True, text=True, timeout=8)
-            if result.returncode:
-                raise RuntimeError(result.stderr.strip())
-            return result.stdout
-
-        def submit(environment):
-            match = re.fullmatch(r"task=(\d+) attempt=(\d+)\s*", ctl("submit", environment))
-            if not match:
-                raise AssertionError("missing task and attempt IDs")
-            return match.groups()
-
-        task, attempt = submit("linux")
+        ctl = TaskClient(build, port)
+        task, attempt = ctl.submit("linux")
         queued = ctl("status", task)
         if "state=QUEUED" not in queued:
             raise AssertionError(queued)

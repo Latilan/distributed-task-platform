@@ -104,6 +104,10 @@ if(BUILD_TESTING)
     platform_target(scenario_test)
 
     if(Python3_Interpreter_FOUND)
+        add_test(NAME mysql_persistence COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_persistence.py --build ${CMAKE_CURRENT_BINARY_DIR})
+        set_tests_properties(mysql_persistence PROPERTIES TIMEOUT 180)
+
         add_test(NAME mysql_integration COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_demo.py --build ${CMAKE_CURRENT_BINARY_DIR} --verify)
         set_tests_properties(mysql_integration PROPERTIES TIMEOUT 120)

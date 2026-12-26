@@ -25,6 +25,26 @@
 
 在 [单节点测试](../tests/single_worker_test.cpp) 中找 `now += 4s`，观察它怎样用可控制的时间验证心跳续期和过期。完整平台沿用相同的客户端、Worker 和 RPC，只把这些任务记录存进 MySQL，并增加多个节点、重跑及留言。
 
+## 步骤 4 · 找到重启前的那一行数据
+
+先按 README 的步骤 4 启动平台，提交一次任务，记下 `task` 和 `attempt` 两个编号。用 [task_history.sql](../sql/task_history.sql) 查看结果，关闭并重启平台后再查一次。比较编号、排队时间、退出码和日志字节数。
+
+| [schema.sql](../sql/schema.sql) 中的表 | 用它回答的问题 |
+|---|---|
+| `tasks` | 用户要跑什么模板？需要哪个环境？ |
+| `attempts` | 这次由谁执行？什么时候开始和结束？退出码和日志是什么？同一任务可以关联多次执行。 |
+| `workers` | 这个名字对应哪个 Worker 会话？最近一次联系是什么时间？ |
+| `comments` | 谁对哪次执行留了什么话？ |
+
+接着打开 [platform_store.cpp](../src/platform_store.cpp)，用 Cursor 搜索以下函数。
+
+1. **提交与事务**。在 `submit` 中，先插入任务，再把新生成的 ID 交给 `insert_attempt`。两条写入共用一个事务。`commit` 成功前如果抛出异常，栈上的 `Transaction` 在析构时尝试回滚。演练脚本在临时库中让第二条写入失败，用另一个连接核对任务表中也没有多余的行。自增编号即使跳号也不代表任务丢失。
+2. **领取与行锁**。在 `claim` 中找 `FOR UPDATE SKIP LOCKED`。事务先检查当前会话已有的执行，再找环境匹配的排队记录，最后更新归属和租约。对照 `attempts_queue(state, id)` 与 `attempts_expiry(state, lease_until)`，分别看按编号取队列和查过期记录需要哪些列。要判断实际使用哪个索引，可对对应的 SELECT 执行 EXPLAIN。
+3. **日志与结果**。在 `append_log` 里看为什么用 `OCTET_LENGTH` 对照偏移。日志按字节保存，重复收到相同片段会返回原确认位置。`finish` 记录退出码和完成时间。`status` 查任务及其执行历史，`logs` 按执行 ID 分块读取。
+4. **连接恢复**。在 `Database::fail` 和 `Impl::handle` 中看断线标记。新请求可以新建连接并重新设置 UTC 时区和锁等待超时。提交响应丢失时，原事务可能已经生效。服务端不会自动重放这次提交。Worker 的领取、日志和结果回报各自有会话、偏移或执行 ID 校验。
+
+对照 [恢复演练](../scripts/run_persistence.py) 的两次查询，找出从 `QUEUED` 变为 `SUCCEEDED` 的那一行。它的执行编号与排队时间应保持不变。运行中的任务若失去心跳，平台会在租约过期后标为 `UNKNOWN`，由用户决定是否重跑。
+
 ## 继续阅读完整平台
 
 跑 README 中的完整演示，记下它输出的两个编号。任务 ID 代表「我要做的事」，执行 ID 代表「具体哪一次尝试」。重跑同一个任务时，任务 ID 保持不变，执行 ID 会增加。
@@ -51,7 +71,7 @@
 | 想弄懂什么 | 课程源码入口 | 本项目对应位置与取舍 |
 |---|---|---|
 | 客户端如何完成一次调用 | `mprpc/src/mprpcchannel.cc` 的 `MprpcChannel::CallMethod` | [RpcClient::call](../src/rpc.cpp#L236) 同样走序列化、连接、发送和接收的顺序。这里给整个调用设定截止时间，读完响应长度和完整正文后再解析。 |
-| 服务端怎样拆包和分发 | `mprpc/src/rpcprovider.cc` 的 `RpcProvider::OnMessage` 和 `mprpc/src/rpcheader.proto` | [read_request](../src/rpc.cpp#L146) 在缓冲区积累出完整的一帧后解析 [Request](../proto/platform.proto)，再由 [PlatformStore](../src/platform_store.cpp#L152) 按任务命令分发。两边的消息格式不同。 |
+| 服务端怎样拆包和分发 | `mprpc/src/rpcprovider.cc` 的 `RpcProvider::OnMessage` 和 `mprpc/src/rpcheader.proto` | [read_request](../src/rpc.cpp#L146) 在缓冲区积累出完整的一帧后解析 [Request](../proto/platform.proto)，再由 [PlatformStore](../src/platform_store.cpp#L159) 按任务命令分发。两边的消息格式不同。 |
 | epoll 怎样把事件交给连接 | `mymuduo/EventLoop.cc` 的 `EventLoop::loop`、`mymuduo/EPollPoller.cc` 的 `EPollPoller::poll`，以及 `mymuduo/TcpServer.cc` 的 `TcpServer::newConnection` | [RpcServer::run](../src/rpc.cpp#L283) 把接收连接、读取请求和发送响应放在一个事件循环里。课程源码还能继续追踪 `Channel` 和连接分配到 I/O 线程的过程。 |
 | `readv` 的两块缓冲各做什么 | `mymuduo/Buffer.cc` 的 `Buffer::readFd` | [NetworkBuffer::read_from](../src/network_buffer.cpp#L14) 同样先把数据读到现有空间，装不下的部分读到临时缓冲，再合并。这里还给单帧缓冲设了上限。 |
 

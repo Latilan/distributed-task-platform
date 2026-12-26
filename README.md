@@ -76,6 +76,47 @@ ctest --test-dir build-single --output-on-failure
 
 单节点服务仅监听 `127.0.0.1`，只允许运行内置的 `rpc-regression`。同一时间只接受一个在线 Worker 会话，按提交顺序领取环境标签匹配的任务。5 秒没有收到领取请求或心跳后，下一次查询或调度会将失联节点上的运行中任务标为 `UNKNOWN`。服务最多在内存保存 64 项任务，每项日志上限 1 MiB，重启即清空。需要持久化、重跑和留言时，请使用下方的完整平台。
 
+## 步骤 4 · MySQL 数据持久化
+
+在 WSL 的项目根目录使用完整构建 `build`。首次编译所需的依赖见下方「运行完整平台演示」。步骤 3 的 `build-single` 没有编译 MySQL 调度服务。
+
+### 日常运行，保留历史
+
+在终端 1 启动一个独立 MySQL 实例、调度服务和一个环境标签为 `linux` 的 Worker。已编译过的项目可直接运行最后一条命令。
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build
+python3 scripts/start_platform.py
+```
+
+看到 `Ready on 127.0.0.1:7404` 后，在终端 2 提交一项任务。首次使用空库时，返回值通常是 `task=1 attempt=1`。请把下方的编号换成实际返回值。
+
+```bash
+./build/taskctl 127.0.0.1 7404 submit linux
+./build/taskctl 127.0.0.1 7404 watch 1
+./build/taskctl 127.0.0.1 7404 status 1
+./build/taskctl 127.0.0.1 7404 logs 1
+```
+
+等任务完成后，在终端 1 按 Ctrl+C，等命令退出，再执行 `python3 scripts/start_platform.py`。启动时会列出最近 50 项任务。在终端 2 直接重复 `status` 和 `logs`，即可查看上次的记录。再次执行 `submit` 会创建新任务。
+
+数据默认保存在 WSL 的 `~/.local/state/distributed-task-platform/step4/mysql`。该目录独立于下方手动启动的数据库。MySQL 只使用 Unix socket，调度服务只监听本机。启动脚本会自动领取队列中匹配 `linux` 的任务。要在运行期间直接查看表中的数据，可在终端 2 执行只读查询。
+
+```bash
+mysql --no-defaults --protocol=socket --user=root \
+  --socket="$HOME/.local/state/distributed-task-platform/step4/mysql/mysql.sock" \
+  taskplatform < sql/task_history.sql
+```
+
+### 自动演练，使用临时数据库
+
+```bash
+python3 scripts/run_persistence.py
+```
+
+脚本用临时目录启动独立实例，验证事务回滚、MySQL 断线重连、调度进程被强制结束后的数据恢复，以及排队任务能否沿用原编号执行。看到 `PASS MySQL persistence` 表示演练通过。临时目录随演练结束清理，日常运行的数据不受影响。
+
 ## 运行完整平台演示
 
 在 WSL2 Ubuntu 的项目目录中安装编译和数据库依赖。开发机器已装好这些依赖。
@@ -101,7 +142,7 @@ python3 scripts/run_demo.py --benchmark 40
 ./build/local_task /usr/bin/ctest --test-dir build -R '^rpc_transport$' --output-on-failure
 ```
 
-CTest 包含本机执行、TCP 分段、较大响应、超时测试以及需要 MySQL 的端到端测试。基准命令测量固定回归任务的排队与执行耗时，结果取决于当前机器和负载。
+CTest 包含本机执行、RPC 收发、单节点队列和执行、MySQL 持久化与完整平台集成测试。基准命令测量固定回归任务的排队与执行耗时，结果取决于当前机器和负载。
 
 ## 手动操作
 
@@ -146,6 +187,7 @@ python3 scripts/local_mysql.py
 | Worker 运行期间停止心跳 | 租约过期后，下一次相关 RPC 会把执行标记为 `UNKNOWN`，保留已收到的日志 |
 | 人工重跑后，原 Worker 回报 | 旧回报按执行 ID、所属会话和实际状态校验，无法更新新执行 |
 | 调度服务重启 | 从 MySQL 查询历史和队列。正在运行的执行以数据库存储的租约为准 |
+| 运行中 MySQL 断线 | 受影响的请求可能收到 `INTERNAL`。调度服务在后续数据库请求到来时尝试重连。Worker 可以重试领取、心跳、日志和结果回报。提交结果不明时先用 `list` 核对，再决定是否重新提交 |
 | 用户运行 `watch` | 服务端短时间挂起订阅，状态或日志长度有变化就响应。客户端用偏移继续读日志 |
 
 当前范围是可信开发网络中的单调度服务与多个执行节点。默认只监听本机，RPC 未实现用户鉴权。Worker 只启动随项目编译的固定回归程序。日志保存在 MySQL，单次执行上限 1 MiB。记录失联代表结果不确定，平台由用户决定是否重跑。调度过程使用同步数据库访问，适合这个规模的开发演示。

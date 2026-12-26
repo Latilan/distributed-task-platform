@@ -8,10 +8,11 @@
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
 ctest --test-dir build --output-on-failure
+python3 scripts/run_persistence.py
 python3 scripts/run_demo.py --verify
 ```
 
-完整构建的 CTest 通过 5/5 组。另用 Debug 构建 `SINGLE_WORKER_ONLY=ON` 通过 4/4 组，跳过 MySQL 集成测试。步骤 2 的 `LOCAL_TASK_ONLY=ON` 通过 1/1 组。
+完整构建的 CTest 通过 6/6 组。另用 Debug 构建 `SINGLE_WORKER_ONLY=ON` 通过 4/4 组，跳过两组 MySQL 测试。步骤 2 的 `LOCAL_TASK_ONLY=ON` 此前通过 1/1 组。
 
 | 验证 | 本地结果 |
 |---|---|
@@ -25,6 +26,20 @@ python3 scripts/run_demo.py --verify
 | 失联与重跑 | 测试客户端停止心跳后，执行记录变成 `UNKNOWN`，已上传日志保留。重跑获得新 ID，迟到回报无法覆盖。 |
 | 重复回报 | 重发相同日志或结果不会造成重复写入。内容冲突时被拒绝。 |
 | 服务重启 | 重启调度服务后，待执行任务、成功结果、日志和留言仍可查询。 |
+
+## 步骤 4 恢复演练
+
+在私有临时目录用 MySQL 8.0.46 运行 `mysql_persistence`。第一项任务执行完成，第二项因环境标签不匹配保持排队。第一次查询和恢复完成后的实测结果如下。
+
+| 任务 ID / 执行 ID | 重启前 | 恢复后 | 日志字节数变化 |
+|---|---|---|---|
+| 1 / 1 | SUCCEEDED，worker-a | SUCCEEDED，worker-a | 169 → 169 |
+| 2 / 2 | QUEUED | SUCCEEDED，worker-b | 0 → 169 |
+
+- 在临时库创建触发器，使写入执行记录时报错。提交返回 `INTERNAL`，任务与执行表的左连接结果和提交前一致。随后移除触发器。
+- 正常停止临时 MySQL，确认客户端收到错误且 Worker 记录了领取失败。在同一数据目录重启 MySQL，原调度进程和原 Worker 恢复通信，Worker 的最后联系时间继续更新。
+- 对演练启动的调度进程发送 SIGKILL，再启动新的调度服务。核对两条任务的状态、时间、原日志和中文留言，随后用环境匹配的 Worker 完成排队任务。该测试没有模拟数据库断电。
+- 单独验证日常启动脚本。用相同的临时数据目录运行两次 `start_platform.py`，每次以 Ctrl+C 结束。第二次能查到任务 1 的状态和日志，新提交任务 2 成功，退出时数据库 socket 已关闭。
 
 ## 小规模性能观测
 

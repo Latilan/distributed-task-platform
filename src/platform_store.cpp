@@ -2,6 +2,7 @@
 #include "task_service.hpp"
 
 #include <mysql.h>
+#include <errmsg.h>
 
 #include <algorithm>
 #include <cctype>
@@ -98,12 +99,18 @@ public:
     }
 
     std::uint64_t insert_id() const { return mysql_insert_id(connection_.get()); }
+    bool disconnected() const noexcept { return disconnected_; }
 
 private:
     [[noreturn]] void fail(const char* action) {
+        const auto code = mysql_errno(connection_.get());
+        if (code == CR_SERVER_GONE_ERROR || code == CR_SERVER_LOST || code == CR_SERVER_LOST_EXTENDED) {
+            disconnected_ = true;
+        }
         throw std::runtime_error(std::string(action) + ": " + mysql_error(connection_.get()));
     }
     std::unique_ptr<MYSQL, decltype(&mysql_close)> connection_;
+    bool disconnected_ = false;
 };
 
 class Transaction {
@@ -145,12 +152,14 @@ void describe_attempt(p::Attempt& attempt, const Row& row, std::size_t from = 0)
 class PlatformStore::Impl {
 public:
     Impl(const DatabaseConfig& configuration, unsigned int lease_seconds)
-        : db_(configuration),
+        : configuration_(configuration), db_(configuration_),
           lease_until_("DATE_ADD(UTC_TIMESTAMP(6), INTERVAL " + decimal(lease_seconds) + " SECOND)"),
           active_after_("DATE_SUB(UTC_TIMESTAMP(6), INTERVAL " + decimal(lease_seconds) + " SECOND)") {}
 
     p::Reply handle(const p::Request& request) {
         if (request.op() == p::ECHO) return echo_reply(request);
+        // 只在下一次请求开始前重连。事务中途断线时不能在新会话继续执行或重放提交。
+        if (db_.disconnected()) db_ = Database(configuration_);
         expire_attempts();
         switch (request.op()) {
         case p::SUBMIT: return submit(request);
@@ -171,6 +180,7 @@ public:
     }
 
 private:
+    const DatabaseConfig configuration_;
     Database db_;
     const std::string lease_until_;
     const std::string active_after_;

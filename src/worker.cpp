@@ -82,7 +82,11 @@ private:
 
     std::optional<p::Reply> send(const p::Request& request) const {
         try {
-            return client_.call(request);
+            auto reply = client_.call(request);
+            // Worker requests carry a session, attempt or byte offset for safe retries.
+            // A temporary database outage must not terminate an idle worker.
+            if (reply.outcome() == p::INTERNAL) platform::require_success(reply);
+            return reply;
         } catch (const std::exception& error) {
             std::cerr << p::Operation_Name(request.op()) << ": " << error.what() << '\n';
             return std::nullopt;

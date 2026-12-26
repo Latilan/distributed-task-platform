@@ -7,6 +7,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace {
 
@@ -33,7 +34,8 @@ int main(int argc, char** argv) {
                                           environment("PLATFORM_DB_PASSWORD", ""),
                                           environment("PLATFORM_DB_NAME", "taskplatform"), argv[1]};
         platform::PlatformStore store(std::move(database), static_cast<unsigned int>(lease));
-        const auto port = argc >= 3 ? platform::parse_port(argv[2]) : std::uint16_t{7400};
+        const std::string_view port_arg = argc >= 3 ? argv[2] : "7400";
+        const auto port = port_arg == "0" ? std::uint16_t{0} : platform::parse_port(port_arg);
         const auto bind_address = argc >= 5 ? argv[4] : "127.0.0.1";
         platform::RpcServer server(bind_address, port, platform::with_watch(
             [&store](const taskplatform::Request& request) { return store.handle(request); }));
