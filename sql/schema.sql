@@ -32,6 +32,12 @@ CREATE TABLE IF NOT EXISTS workers (
     last_seen DATETIME(6) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
+-- Maintenance applies to the worker name across process restarts.
+CREATE TABLE IF NOT EXISTS worker_drains (
+    name VARCHAR(48) PRIMARY KEY,
+    FOREIGN KEY (name) REFERENCES workers(name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
 CREATE TABLE IF NOT EXISTS comments (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     attempt_id BIGINT UNSIGNED NOT NULL,

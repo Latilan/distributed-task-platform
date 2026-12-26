@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 namespace p = taskplatform;
 using namespace std::chrono_literals;
@@ -40,6 +41,7 @@ public:
           client_(ip_, platform::parse_port(port_), 900ms) {}
 
     void run() {
+        std::uint64_t last_started = 0;
         while (!stopped) {
             auto reply = send(request(p::CLAIM));
             if (!reply) {
@@ -56,6 +58,17 @@ public:
                 std::this_thread::sleep_for(250ms);
                 continue;
             }
+            if (reply->attempt_id() == last_started)
+                throw std::runtime_error("refusing to restart an unconfirmed attempt");
+            // A delayed CLAIM response can arrive after the lease expired. Confirm it before forking.
+            const auto lease = send(request(p::HEARTBEAT, reply->attempt_id()));
+            if (!lease || lease->outcome() == p::CONFLICT) {
+                std::this_thread::sleep_for(250ms);
+                continue;
+            }
+            platform::require_success(*lease);
+            if (stopped) break;
+            last_started = reply->attempt_id();
             std::cout << "claimed task=" << reply->task_id() << " attempt=" << reply->attempt_id() << std::endl;
             if (!execute(*reply)) throw std::runtime_error("could not confirm the attempt result");
         }
@@ -86,6 +99,10 @@ private:
             // Worker requests carry a session, attempt or byte offset for safe retries.
             // A temporary database outage must not terminate an idle worker.
             if (reply.outcome() == p::INTERNAL) platform::require_success(reply);
+            if (reply.outcome() == p::CONFLICT && request.attempt_id()) {
+                std::cerr << "rejected " << p::Operation_Name(request.op()) << " attempt=" << request.attempt_id()
+                          << ": " << reply.message() << '\n';
+            }
             return reply;
         } catch (const std::exception& error) {
             std::cerr << p::Operation_Name(request.op()) << ": " << error.what() << '\n';
@@ -94,14 +111,17 @@ private:
     }
 
     bool execute(const p::Reply& job) {
-        if (job.template_name() != "rpc-regression") {
+        std::vector<std::string> command{executable_, ip_, port_};
+        if (job.template_name() == "rpc-soak") {
+            command.emplace_back("--soak");
+        } else if (job.template_name() != "rpc-regression") {
             throw std::runtime_error("coordinator returned a task template this worker cannot execute");
         }
         const auto attempt = job.attempt_id();
-        platform::ChildProcess child({executable_, ip_, port_}, platform::ChildProcess::Mode::NonBlocking);
+        platform::ChildProcess child(std::move(command), platform::ChildProcess::Mode::NonBlocking);
         const auto timeout = Clock::now() + 40s;
         const auto abandon = timeout + 5s;
-        auto next_heartbeat = Clock::now();
+        auto next_heartbeat = Clock::now() + 750ms;
         std::string pending;
         std::size_t offset = 0;
         bool did_truncate = false;

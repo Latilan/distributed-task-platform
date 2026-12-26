@@ -9,10 +9,11 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
 ctest --test-dir build --output-on-failure
 python3 scripts/run_persistence.py
+python3 scripts/run_multi_worker.py
 python3 scripts/run_demo.py --verify
 ```
 
-完整构建的 CTest 通过 6/6 组。另用 Debug 构建 `SINGLE_WORKER_ONLY=ON` 通过 4/4 组，跳过两组 MySQL 测试。步骤 2 的 `LOCAL_TASK_ONLY=ON` 此前通过 1/1 组。
+完整构建的 CTest 通过 7/7 组。另用 Debug 构建 `SINGLE_WORKER_ONLY=ON` 通过 4/4 组，跳过三组 MySQL 测试。步骤 2 的 `LOCAL_TASK_ONLY=ON` 此前通过 1/1 组。
 
 | 验证 | 本地结果 |
 |---|---|
@@ -40,6 +41,20 @@ python3 scripts/run_demo.py --verify
 - 正常停止临时 MySQL，确认客户端收到错误且 Worker 记录了领取失败。在同一数据目录重启 MySQL，原调度进程和原 Worker 恢复通信，Worker 的最后联系时间继续更新。
 - 对演练启动的调度进程发送 SIGKILL，再启动新的调度服务。核对两条任务的状态、时间、原日志和中文留言，随后用环境匹配的 Worker 完成排队任务。该测试没有模拟数据库断电。
 - 单独验证日常启动脚本。用相同的临时数据目录运行两次 `start_platform.py`，每次以 Ctrl+C 结束。第二次能查到任务 1 的状态和日志，新提交任务 2 成功，退出时数据库 socket 已关闭。
+
+## 步骤 5 多节点调度演练
+
+以下为 `run_multi_worker.py` 一次运行的实测。一个调度进程、一个私有 MySQL 实例、三个 Worker 进程均运行在同一个 WSL 实例中，未做跨主机实测。
+
+| 检查项 | 观测结果 |
+|---|---|
+| 共享队列 | 预先提交 12 项 `linux` 任务，worker-a 和 worker-b 各完成 6 项。对照每个进程的领取日志和任务状态，每项只领取一次。没有固定均分要求。 |
+| 环境匹配 | worker-c 只处理 `canary` 任务。无匹配节点的任务保持排队。 |
+| 行锁 | 独立 MySQL 客户端锁定第一条 `canary` 待执行记录。下一项先执行成功，锁释放后第一项完成。 |
+| 续租和维护 | 两个长任务同时运行。worker-a 暂停接单后完成原任务，期间跨过 5 秒租约。新执行保持排队，恢复接单后被领取。 |
+| 故障与重跑 | 暂停 worker-b 后，任务 18 的执行 18 变为 `UNKNOWN`，保留 179 字节日志。显式重跑产生执行 19，worker-a 完成 54 次回显校验，退出码 0，记录 1,611 字节日志。旧进程恢复后迟到的心跳被拒绝。 |
+
+另用启动脚本验证同名配置被拒绝、未知节点不能暂停、未支持的任务模板不能提交。在临时目录中强制结束一个 Worker，剩余节点仍能接单。关闭并重新启动三个节点后，暂停状态仍在，恢复接单后能执行新任务。
 
 ## 小规模性能观测
 

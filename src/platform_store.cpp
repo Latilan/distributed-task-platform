@@ -175,6 +175,8 @@ public:
         case p::COMMENTS: return comments(request);
         case p::LIST: return list();
         case p::WORKERS: return workers();
+        case p::DRAIN: return set_draining(request.worker(), true);
+        case p::RESUME: return set_draining(request.worker(), false);
         default: return response(p::INVALID, "unknown operation");
         }
     }
@@ -197,8 +199,9 @@ private:
     }
 
     p::Reply submit(const p::Request& request) {
-        if (request.template_name() != "rpc-regression" || !valid_name(request.environment())) {
-            return response(p::INVALID, "choose rpc-regression and a valid environment label");
+        if ((request.template_name() != "rpc-regression" && request.template_name() != "rpc-soak") ||
+            !valid_name(request.environment())) {
+            return response(p::INVALID, "choose rpc-regression or rpc-soak and a valid environment label");
         }
         Transaction transaction(db_);
         db_.execute("INSERT INTO tasks(template_name,environment) VALUES(" +
@@ -232,6 +235,23 @@ private:
         return "worker=" + sql_text(request.worker()) + " AND worker_session=" + sql_text(request.session());
     }
 
+    p::Reply set_draining(const std::string& worker, bool draining) {
+        if (!valid_name(worker)) return response(p::INVALID, "invalid worker name");
+        const auto name = sql_text(worker);
+        Transaction transaction(db_);
+        // 与 claim 先锁定同一条 Worker 记录，暂停和分配有明确的先后顺序。
+        if (db_.query("SELECT name FROM workers WHERE name=" + name + " FOR UPDATE").empty())
+            return response(p::NOT_FOUND, "worker has not registered");
+        if (draining) {
+            db_.execute("INSERT INTO worker_drains(name) VALUES(" + name +
+                        ") ON DUPLICATE KEY UPDATE name=worker_drains.name");
+        } else {
+            db_.execute("DELETE FROM worker_drains WHERE name=" + name);
+        }
+        transaction.commit();
+        return {};
+    }
+
     p::Reply claim(const p::Request& request) {
         if (!valid_worker(request) || !valid_name(request.environment())) {
             return response(p::INVALID, "invalid worker name, session, or environment");
@@ -243,7 +263,8 @@ private:
         db_.execute("INSERT INTO workers(name,session_id,environment,last_seen) VALUES(" + name + "," +
                     session + "," + environment + ",UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE name=workers.name");
         const auto workers = db_.query("SELECT session_id,last_seen>" + active_after_ +
-                                       ",environment FROM workers WHERE name=" + name + " FOR UPDATE");
+                                       ",environment,EXISTS(SELECT 1 FROM worker_drains WHERE name=" + name +
+                                       ") FROM workers WHERE name=" + name + " FOR UPDATE");
         const auto& current = workers.at(0);
         if (value(current, 0) != request.session() && number(current, 1) != 0) {
             return response(p::CONFLICT, "worker name is already in use");
@@ -258,7 +279,9 @@ private:
         auto rows = db_.query("SELECT a.id,a.task_id,t.template_name FROM attempts a "
                               "JOIN tasks t ON t.id=a.task_id WHERE a.state=1 AND " +
                               worker_filter(request) + " ORDER BY a.id LIMIT 1 FOR UPDATE");
-        if (rows.empty()) {
+        // 暂停只拦截新分配。领取响应丢失后，同一会话仍能拿回已经分配的任务。
+        const bool draining = number(current, 3) != 0;
+        if (rows.empty() && !draining) {
             rows = db_.query("SELECT a.id,a.task_id,t.template_name FROM attempts a "
                              "JOIN tasks t ON t.id=a.task_id WHERE a.state=0 AND t.environment=" +
                              environment + " ORDER BY a.id LIMIT 1 FOR UPDATE SKIP LOCKED");
@@ -433,7 +456,8 @@ private:
     p::Reply workers() {
         const auto rows = db_.query("SELECT w.name,w.environment,w.last_seen>" + active_after_ +
                                     ",COALESCE((SELECT MAX(a.id) FROM attempts a WHERE a.worker=w.name AND "
-                                    "a.state=1 AND a.worker_session=w.session_id),0) FROM workers w ORDER BY w.name LIMIT 100");
+                                    "a.state=1 AND a.worker_session=w.session_id),0),d.name IS NOT NULL "
+                                    "FROM workers w LEFT JOIN worker_drains d ON d.name=w.name ORDER BY w.name LIMIT 100");
         p::Reply reply;
         for (const auto& row : rows) {
             auto& worker = *reply.add_workers();
@@ -441,6 +465,7 @@ private:
             worker.set_environment(value(row, 1));
             worker.set_online(number(row, 2) != 0);
             worker.set_attempt_id(number(row, 3));
+            worker.set_draining(number(row, 4) != 0);
         }
         return reply;
     }

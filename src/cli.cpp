@@ -10,7 +10,8 @@ namespace {
 
 constexpr char usage[] =
     "usage: taskctl <IPv4> <port> <command> [args]\n"
-    "  submit <environment>   | list | status <task-id> | retry <task-id> | workers\n"
+    "  submit <environment> [rpc-regression|rpc-soak] | list | status <task-id> | retry <task-id>\n"
+    "  workers | drain <worker> | resume <worker>\n"
     "  watch <task-id>        | logs <attempt-id>\n"
     "  comment <attempt-id> <author> \"text\" | comments <attempt-id>\n";
 
@@ -97,10 +98,13 @@ int main(int argc, char** argv) {
             while (stream_logs(client, attempt, offset)) {}
             return 0;
         }
-        if (command == "submit" && argc == 5) {
+        if (command == "submit" && (argc == 5 || argc == 6)) {
             request.set_op(p::SUBMIT);
-            request.set_template_name("rpc-regression");
+            request.set_template_name(argc == 6 ? argv[5] : "rpc-regression");
             request.set_environment(argv[4]);
+        } else if ((command == "drain" || command == "resume") && argc == 5) {
+            request.set_op(command == "drain" ? p::DRAIN : p::RESUME);
+            request.set_worker(argv[4]);
         } else if (command == "status" && argc == 5) {
             request.set_op(p::STATUS);
             request.set_task_id(platform::parse_id(argv[4]));
@@ -123,6 +127,9 @@ int main(int argc, char** argv) {
             throw std::invalid_argument(usage);
         }
         auto reply = invoke(client, request);
+        if (request.op() == p::DRAIN || request.op() == p::RESUME) {
+            std::cout << request.worker() << (request.op() == p::DRAIN ? " draining" : " resumed") << '\n';
+        }
         if (reply.task_id() > 0) {
             std::cout << "task=" << reply.task_id() << " attempt=" << reply.attempt_id() << '\n';
         }
@@ -144,6 +151,7 @@ int main(int argc, char** argv) {
             std::cout << worker.name() << " environment=" << worker.environment()
                       << (worker.online() ? " online" : " offline");
             if (worker.attempt_id()) std::cout << " attempt=" << worker.attempt_id();
+            if (worker.draining()) std::cout << " draining";
             std::cout << '\n';
         }
         return 0;

@@ -117,6 +117,53 @@ python3 scripts/run_persistence.py
 
 脚本用临时目录启动独立实例，验证事务回滚、MySQL 断线重连、调度进程被强制结束后的数据恢复，以及排队任务能否沿用原编号执行。看到 `PASS MySQL persistence` 表示演练通过。临时目录随演练结束清理，日常运行的数据不受影响。
 
+## 步骤 5 · 多节点 Worker 与任务调度
+
+### 一键验证
+
+在 WSL 项目根目录使用完整构建。演练使用独立的临时 MySQL 和三个真实 Worker 进程，结束后会关闭它启动的进程。它只暂停自己启动的测试 Worker。
+
+```bash
+cmake --build build
+python3 scripts/run_multi_worker.py
+```
+
+看到 `PASS multi-worker scheduling` 表示通过。演练覆盖同一队列的竞争领取、环境匹配、跳过锁定记录、暂停接单、心跳过期和指定任务重跑。可对照[验证记录](docs/verification.md)查看实测结果。
+
+### 自己调度一批任务
+
+先关闭步骤 4 的启动脚本。在终端 1 用同一个数据目录和端口启动三个进程。每个 `--worker` 的格式为 `节点名=环境标签`，名字必须唯一。省略这些参数时仍按步骤 4 启动一个 Worker。
+
+```bash
+python3 scripts/start_platform.py --worker worker-a=linux --worker worker-b=linux --worker worker-c=canary
+```
+
+在终端 2 查看节点并提交任务。两个 `linux` 节点共享队列，`canary` 任务只交给第三个节点。每个 Worker 一次处理一个执行，空闲时主动领取最早的、环境匹配且未被锁定的执行。分配数量取决于谁先空闲。
+
+```bash
+./build/taskctl 127.0.0.1 7404 workers
+for i in {1..12}; do ./build/taskctl 127.0.0.1 7404 submit linux; done
+./build/taskctl 127.0.0.1 7404 submit canary rpc-soak
+./build/taskctl 127.0.0.1 7404 list
+```
+
+默认模板 `rpc-regression` 校验 6 种大小的回显。完整平台还支持 `rpc-soak`，每轮间隔 1 秒，共 9 轮，通常需要约 8 秒，适合观察续租。两个模板只执行内置程序。升级时请重新编译调度服务、客户端和所有 Worker。启动脚本会自动补建 `worker_drains` 表，手动管理 MySQL 的用户应先在项目数据库执行 [schema.sql](sql/schema.sql)。
+
+### 维护一个节点
+
+```bash
+./build/taskctl 127.0.0.1 7404 drain worker-a
+./build/taskctl 127.0.0.1 7404 workers
+./build/taskctl 127.0.0.1 7404 submit linux
+./build/taskctl 127.0.0.1 7404 resume worker-a
+```
+
+`draining` 表示节点停止领取新任务，已有执行会继续。等 `workers` 输出中该节点的 `attempt=` 消失后再停机维护。暂停状态按节点名存进 MySQL，重启后仍然有效，需显式执行 `resume`。某个本地 Worker 退出时，启动器会报告退出状态，调度服务与其他 Worker 继续运行。要重新加入可在独立终端运行 `./build/platform_worker 127.0.0.1 7404 worker-a linux`，同名旧会话未过期时新进程会等待。
+
+运行中断联的任务在租约到期后的下一次相关请求中标为 `UNKNOWN`。确认可以重复执行后，用 `./build/taskctl 127.0.0.1 7404 retry 18` 重跑，示例中的 18 换成自己的任务 ID。新执行单独记录结果和日志。平台无法保证外部操作只发生一次。
+
+本次验证使用同一台 WSL 中的独立进程，通过回环 TCP 通信。跨主机部署时，在可信隔离网络中按下方手动方式启动 MySQL，给 `platformd` 传入监听的内网 IPv4 地址，如 `./build/platformd "$HOME/.local/state/distributed-task-platform/mysql/mysql.sock" 7400 10 192.168.1.10`。其他机器使用相同版本的 `platform_worker` 和同目录下的 `platform_regression`，将连接地址换成调度机实际地址。RPC 尚未实现认证和加密，请勿暴露到公网。
+
 ## 运行完整平台演示
 
 在 WSL2 Ubuntu 的项目目录中安装编译和数据库依赖。开发机器已装好这些依赖。
@@ -142,7 +189,7 @@ python3 scripts/run_demo.py --benchmark 40
 ./build/local_task /usr/bin/ctest --test-dir build -R '^rpc_transport$' --output-on-failure
 ```
 
-CTest 包含本机执行、RPC 收发、单节点队列和执行、MySQL 持久化与完整平台集成测试。基准命令测量固定回归任务的排队与执行耗时，结果取决于当前机器和负载。
+CTest 包含本机执行、RPC 收发、单节点队列和执行、MySQL 持久化、多节点调度与完整平台集成测试。基准命令测量固定回归任务的排队与执行耗时，结果取决于当前机器和负载。
 
 ## 手动操作
 

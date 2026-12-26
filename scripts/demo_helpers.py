@@ -18,8 +18,8 @@ class TaskClient:
             raise RuntimeError(result.stderr.strip())
         return result.stdout
 
-    def submit(self, environment):
-        result = self("submit", environment)
+    def submit(self, environment, template="rpc-regression"):
+        result = self("submit", environment, template)
         match = re.fullmatch(r"task=(\d+) attempt=(\d+)\s*", result)
         if not match:
             raise AssertionError(result)
@@ -69,3 +69,8 @@ def start_server(stack, build, database, trace, port=0):
 
     bound = until(ready).group(1)
     return server, bound, TaskClient(build, bound)
+
+
+def start_worker(stack, build, port, name, environment, log):
+    command = [build / "platform_worker", "127.0.0.1", port, name, environment]
+    return stack.enter_context(managed_process(command, log))

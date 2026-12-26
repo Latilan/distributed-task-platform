@@ -17,6 +17,8 @@ enum Operation {
   LIST = 12;
   WORKERS = 13;
   WATCH = 14;
+  DRAIN = 15;
+  RESUME = 16;
 }
 
 enum State {
@@ -90,6 +92,7 @@ message Worker {
   string environment = 2;
   bool online = 3;
   uint64 attempt_id = 4;
+  bool draining = 5;
 }
 
 message Reply {

@@ -86,6 +86,17 @@ int main(int argc, char** argv) {
               running.started_at_utc() >= queued.queued_at_utc() && !running.has_finished_at_utc() &&
               running.end_reason() == p::END_REASON_UNSPECIFIED, "running attempt timeline is incorrect");
         check(successful(client, winner).attempt_id() == job.attempt_id(), "lost claim reply changed assignment");
+        auto duplicate_name = winner;
+        duplicate_name.set_session("replacement");
+        check(client.call(duplicate_name).outcome() == p::CONFLICT, "active worker name taken over");
+        p::Request maintenance;
+        maintenance.set_worker(winner.worker());
+        maintenance.set_op(p::DRAIN);
+        successful(client, maintenance);
+        successful(client, maintenance);
+        check(successful(client, winner).attempt_id() == job.attempt_id(), "drain lost existing assignment");
+        maintenance.set_op(p::RESUME);
+        successful(client, maintenance);
         std::cout << "PASS two contenders, one assignment, replayed claim and live status notification\n";
 
         auto wrong = worker_request(p::HEARTBEAT, other, job.attempt_id());
@@ -110,11 +121,15 @@ int main(int argc, char** argv) {
         retry.set_task_id(job.task_id());
         const auto new_run = successful(client, retry);
         check(new_run.attempt_id() != job.attempt_id(), "retry did not get a new execution ID");
+        check(client.call(retry).outcome() == p::CONFLICT, "second retry created a duplicate attempt");
         check(successful(client, other).attempt_id() == new_run.attempt_id(), "retry was not assignable");
 
         auto late = worker_request(p::FINISH, winner, job.attempt_id());
         late.set_exit_code(0);
         check(client.call(late).outcome() == p::CONFLICT, "expired worker completed an old attempt");
+        check(client.call(append).outcome() == p::CONFLICT, "expired worker appended a late log");
+        auto stale = worker_request(p::HEARTBEAT, winner, job.attempt_id());
+        check(client.call(stale).outcome() == p::CONFLICT, "expired worker renewed a stale lease");
         auto finish = worker_request(p::FINISH, other, new_run.attempt_id());
         finish.set_exit_code(17);
         successful(client, finish);
