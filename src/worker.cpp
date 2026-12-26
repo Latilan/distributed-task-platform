@@ -1,5 +1,5 @@
 #include "child_process.hpp"
-#include "rpc.hpp"
+#include "task_service.hpp"
 
 #include <unistd.h>
 
@@ -20,7 +20,6 @@ using namespace std::chrono_literals;
 namespace {
 
 using Clock = std::chrono::steady_clock;
-constexpr std::size_t log_limit = 1024 * 1024;
 constexpr std::string_view truncated = "\n[worker: log limit reached; further output discarded]\n";
 volatile std::sig_atomic_t stopped = 0;
 void stop(int) { stopped = 1; }
@@ -112,7 +111,7 @@ private:
             }
             if (pending.empty() && !child.eof()) {
                 pending = child.read_chunk();
-                const auto available = log_limit - truncated.size();
+                const auto available = platform::max_log - truncated.size();
                 if (did_truncate) pending.clear();
                 else if (offset + pending.size() > available) {
                     pending.resize(available - offset);
@@ -122,7 +121,7 @@ private:
             }
             if (!pending.empty()) {
                 auto append = request(p::APPEND_LOG, attempt);
-                const auto count = std::min<std::size_t>(16 * 1024, pending.size());
+                const auto count = std::min(platform::max_chunk, pending.size());
                 append.set_offset(offset);
                 append.set_data(pending.data(), count);
                 if (const auto reply = send(append)) {

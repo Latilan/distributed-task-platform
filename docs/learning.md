@@ -11,6 +11,20 @@
 
 最后看 [Worker::execute](../src/worker.cpp)。它复用同一个 `ChildProcess`，采用非阻塞模式，暂时没有日志时可以继续发送心跳。本机程序用阻塞模式，专心等这一项任务完成。
 
+## 步骤 3 · 跟着一条 RPC 看任务怎样跑起来
+
+运行 `python3 scripts/run_single_worker.py`，找到调度服务打印的 `SUBMIT` 和 `CLAIM`。两次请求都发给调度服务，发起方分别是命令行客户端和 Worker。调度服务把任务放进队列，Worker 主动来取。
+
+| 终端里看到的操作 | 从哪里读 | 重点 |
+|---|---|---|
+| `SUBMIT` | [cli.cpp](../src/cli.cpp) → [platform.proto](../proto/platform.proto) → [rpc.cpp](../src/rpc.cpp) | 先看请求中的任务模板和环境，再看 `RpcClient::call` 如何把 Protobuf 消息加上 4 字节长度头发到 TCP 连接。 |
+| `CLAIM` | [调度入口](../src/single_worker_server.cpp) → [内存队列](../src/single_worker_store.cpp) 的 `claim` | 看 Worker 的名字、会话和环境怎样参与领取。相同会话重发请求时，为什么不能把下一项任务也分给它？ |
+| `HEARTBEAT`、`ECHO` | [Worker::execute](../src/worker.cpp) → [回归程序](../src/regression.cpp) | Worker 用步骤 2 的子进程执行器启动回归程序。Worker 发送心跳，子进程发送六次回显请求，逐字节比较响应。 |
+| `APPEND_LOG`、`FINISH` | [内存队列](../src/single_worker_store.cpp) 的 `report` | 日志偏移表示已经确认的字节数。读完管道、确认日志并得到退出码后，Worker 才上报结果。 |
+| `watch`、`logs` | [状态订阅](../src/task_service.hpp) → [命令行](../src/cli.cpp) | 状态没有变化时服务端可暂缓回复。命令行收到变化后，按上次读取的位置继续取日志。 |
+
+在 [单节点测试](../tests/single_worker_test.cpp) 中找 `now += 4s`，观察它怎样用可控制的时间验证心跳续期和过期。完整平台沿用相同的客户端、Worker 和 RPC，只把这些任务记录存进 MySQL，并增加多个节点、重跑及留言。
+
 ## 继续阅读完整平台
 
 跑 README 中的完整演示，记下它输出的两个编号。任务 ID 代表「我要做的事」，执行 ID 代表「具体哪一次尝试」。重跑同一个任务时，任务 ID 保持不变，执行 ID 会增加。
@@ -37,7 +51,7 @@
 | 想弄懂什么 | 课程源码入口 | 本项目对应位置与取舍 |
 |---|---|---|
 | 客户端如何完成一次调用 | `mprpc/src/mprpcchannel.cc` 的 `MprpcChannel::CallMethod` | [RpcClient::call](../src/rpc.cpp#L236) 同样走序列化、连接、发送和接收的顺序。这里给整个调用设定截止时间，读完响应长度和完整正文后再解析。 |
-| 服务端怎样拆包和分发 | `mprpc/src/rpcprovider.cc` 的 `RpcProvider::OnMessage` 和 `mprpc/src/rpcheader.proto` | [read_request](../src/rpc.cpp#L146) 在缓冲区积累出完整的一帧后解析 [Request](../proto/platform.proto)，再由 [PlatformStore](../src/platform_store.cpp#L166) 按任务命令分发。两边的消息格式不同。 |
+| 服务端怎样拆包和分发 | `mprpc/src/rpcprovider.cc` 的 `RpcProvider::OnMessage` 和 `mprpc/src/rpcheader.proto` | [read_request](../src/rpc.cpp#L146) 在缓冲区积累出完整的一帧后解析 [Request](../proto/platform.proto)，再由 [PlatformStore](../src/platform_store.cpp#L152) 按任务命令分发。两边的消息格式不同。 |
 | epoll 怎样把事件交给连接 | `mymuduo/EventLoop.cc` 的 `EventLoop::loop`、`mymuduo/EPollPoller.cc` 的 `EPollPoller::poll`，以及 `mymuduo/TcpServer.cc` 的 `TcpServer::newConnection` | [RpcServer::run](../src/rpc.cpp#L283) 把接收连接、读取请求和发送响应放在一个事件循环里。课程源码还能继续追踪 `Channel` 和连接分配到 I/O 线程的过程。 |
 | `readv` 的两块缓冲各做什么 | `mymuduo/Buffer.cc` 的 `Buffer::readFd` | [NetworkBuffer::read_from](../src/network_buffer.cpp#L14) 同样先把数据读到现有空间，装不下的部分读到临时缓冲，再合并。这里还给单帧缓冲设了上限。 |
 

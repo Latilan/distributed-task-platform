@@ -1,5 +1,5 @@
 #include "platform_store.hpp"
-#include "rpc.hpp"
+#include "task_service.hpp"
 
 #include <atomic>
 #include <csignal>
@@ -35,15 +35,8 @@ int main(int argc, char** argv) {
         platform::PlatformStore store(std::move(database), static_cast<unsigned int>(lease));
         const auto port = argc >= 3 ? platform::parse_port(argv[2]) : std::uint16_t{7400};
         const auto bind_address = argc >= 5 ? argv[4] : "127.0.0.1";
-        platform::RpcServer server(bind_address, port, [&store](const taskplatform::Request& request, bool timed_out)
-            -> std::optional<taskplatform::Reply> {
-            auto reply = store.handle(request);
-            if (request.op() != taskplatform::WATCH || !platform::succeeded(reply) || timed_out) return reply;
-            const auto& latest = reply.tasks(0).attempts(0);
-            if (!request.has_known_state() || request.attempt_id() != latest.id() ||
-                request.known_state() != latest.state() || request.offset() != latest.log_size()) return reply;
-            return std::nullopt;
-        });
+        platform::RpcServer server(bind_address, port, platform::with_watch(
+            [&store](const taskplatform::Request& request) { return store.handle(request); }));
         std::signal(SIGINT, request_stop);
         std::signal(SIGTERM, request_stop);
         std::cout << "platformd " << bind_address << ':' << server.port() << " lease=" << lease << "s" << std::endl;

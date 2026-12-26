@@ -40,6 +40,42 @@ cat build-local/task.log
 
 本机模式适合会自行结束的前台任务，使用当前用户权限，无自动超时。只有本机命令行允许指定程序。远程 Worker 仍然只运行固定的回归程序。
 
+## 步骤 3 · RPC 通信和单节点 Worker
+
+在 WSL 项目根目录运行。这个版本需要 C++17、CMake、Ninja、Protobuf 和用于演示的 Python 3，无需 MySQL。
+
+```bash
+cmake -S . -B build-single -G Ninja -DSINGLE_WORKER_ONLY=ON -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-single
+python3 scripts/run_single_worker.py
+ctest --test-dir build-single --output-on-failure
+```
+
+演示脚本先在本机临时端口启动调度服务，提交一项任务并确认它处于 `QUEUED`。随后启动一个 Worker，检查退出码、六组回显数据以及 `watch` 和 `logs` 的内容。看到 `PASS single-worker RPC execution, status, watch and logs` 表示通过。脚本退出时会关闭服务和 Worker。完整构建可用 `python3 scripts/run_single_worker.py --build build`。
+
+想自己观察排队过程，可以按顺序在三个 WSL 终端操作。每个终端都从项目根目录开始。
+
+```bash
+# 终端 1，启动调度服务，保留此窗口观察 RPC
+./build-single/single_worker_server 7403
+
+# 终端 2，先提交任务，此时还没有 Worker
+./build-single/taskctl 127.0.0.1 7403 submit linux
+./build-single/taskctl 127.0.0.1 7403 watch 1
+
+# 终端 3，启动一个 Worker，观察终端 2 的变化
+./build-single/platform_worker 127.0.0.1 7403 worker-a linux
+
+# 回到终端 2，查看任务结果、执行日志和在线节点
+./build-single/taskctl 127.0.0.1 7403 status 1
+./build-single/taskctl 127.0.0.1 7403 logs 1
+./build-single/taskctl 127.0.0.1 7403 workers
+```
+
+这里的 `1` 对应新服务第一次提交的编号。再次提交时，`watch`、`status` 用返回的 `task`，`logs` 用 `attempt`。任务很快时，`watch` 可能从排队直接显示成功，终端 1 仍会打印领取和回传过程。结束时先在终端 3、再在终端 1 按 Ctrl+C。
+
+单节点服务仅监听 `127.0.0.1`，只允许运行内置的 `rpc-regression`。同一时间只接受一个在线 Worker 会话，按提交顺序领取环境标签匹配的任务。5 秒没有收到领取请求或心跳后，下一次查询或调度会将失联节点上的运行中任务标为 `UNKNOWN`。服务最多在内存保存 64 项任务，每项日志上限 1 MiB，重启即清空。需要持久化、重跑和留言时，请使用下方的完整平台。
+
 ## 运行完整平台演示
 
 在 WSL2 Ubuntu 的项目目录中安装编译和数据库依赖。开发机器已装好这些依赖。

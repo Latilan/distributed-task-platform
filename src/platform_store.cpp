@@ -1,4 +1,5 @@
 #include "platform_store.hpp"
+#include "task_service.hpp"
 
 #include <mysql.h>
 
@@ -14,8 +15,6 @@ namespace p = taskplatform;
 namespace platform {
 namespace {
 
-constexpr std::size_t max_chunk = 16 * 1024;
-constexpr std::size_t max_log = 1024 * 1024;
 const std::string state_with_lease =
     "CASE WHEN state=1 AND lease_until<=UTC_TIMESTAMP(6) THEN 4 ELSE state END";
 constexpr char attempt_columns[] =
@@ -40,15 +39,6 @@ std::string decimal(std::uint64_t value) {
     return std::to_string(value);
 }
 
-// Accept only length-bounded names. Use binary SQL literals for external strings.
-bool valid_name(std::string_view name, std::size_t max_length = 48) {
-    return !name.empty() && name.size() <= max_length &&
-           std::all_of(name.begin(), name.end(), [](unsigned char ch) {
-               return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                      (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.';
-           });
-}
-
 std::string hex_literal(std::string_view bytes) {
     constexpr std::string_view digits = "0123456789abcdef";
     std::string literal = "X'";
@@ -63,20 +53,6 @@ std::string hex_literal(std::string_view bytes) {
 
 std::string sql_text(std::string_view value) {
     return "CONVERT(" + hex_literal(value) + " USING utf8mb4)";
-}
-
-p::Reply response(p::Outcome outcome, const char* description) {
-    p::Reply reply;
-    reply.set_outcome(outcome);
-    reply.set_message(description);
-    return reply;
-}
-
-p::Reply attempt_reply(std::uint64_t task, std::uint64_t attempt) {
-    p::Reply reply;
-    reply.set_task_id(task);
-    reply.set_attempt_id(attempt);
-    return reply;
 }
 
 class Database {
@@ -174,12 +150,7 @@ public:
           active_after_("DATE_SUB(UTC_TIMESTAMP(6), INTERVAL " + decimal(lease_seconds) + " SECOND)") {}
 
     p::Reply handle(const p::Request& request) {
-        if (request.op() == p::ECHO) {
-            if (request.data().size() > 128 * 1024) return response(p::INVALID, "echo limit is 128 KiB");
-            p::Reply reply;
-            reply.set_data(request.data());
-            return reply;
-        }
+        if (request.op() == p::ECHO) return echo_reply(request);
         expire_attempts();
         switch (request.op()) {
         case p::SUBMIT: return submit(request);
