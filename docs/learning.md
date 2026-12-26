@@ -1,6 +1,19 @@
 # 从一次真实任务开始读代码
 
-先跑 README 中的演示，记下它输出的两个编号。任务 ID 代表「我要做的事」，执行 ID 代表「具体哪一次尝试」。重跑同一个任务时，任务 ID 保持不变，执行 ID 会增加。
+## 步骤 2 · 跟着本机任务走一遍
+
+先跑 [README](../README.md) 的两个 `wc` 例子。把 `local_task` 理解成负责收集结果的父进程，实际统计文件行数的是子进程 `wc`。
+
+1. 从 [local_task.cpp](../src/local_task.cpp) 的 `main` 开始。看它如何跳过自己的名字，把剩余参数交给 `ChildProcess`。
+2. 打开 [child_process.cpp](../src/child_process.cpp) 的构造函数。`pipe2` 建立管道，`fork` 创建子进程。子进程用 `dup2` 把两个输出都接到管道，再用 `execv` 运行 `wc`。
+3. 回到 `main`。父进程循环执行 `read_chunk()`，直到写端全部关闭、日志读完。想想如果先等子进程退出，子进程又恰好把管道写满，两边各自在等什么。
+4. 跟进 `exit_code()` 看 `waitpid` 怎样确认任务结束。文件不存在时，`wc` 会输出错误并返回 1。试着直接运行一个不存在的程序，此时启动失败会返回 127。若任务由信号终止，返回值为 128 加信号编号。
+
+最后看 [Worker::execute](../src/worker.cpp)。它复用同一个 `ChildProcess`，采用非阻塞模式，暂时没有日志时可以继续发送心跳。本机程序用阻塞模式，专心等这一项任务完成。
+
+## 继续阅读完整平台
+
+跑 README 中的完整演示，记下它输出的两个编号。任务 ID 代表「我要做的事」，执行 ID 代表「具体哪一次尝试」。重跑同一个任务时，任务 ID 保持不变，执行 ID 会增加。
 
 | 顺序 | 看哪里 | 实际去验证什么 |
 |---|---|---|
@@ -23,9 +36,9 @@
 
 | 想弄懂什么 | 课程源码入口 | 本项目对应位置与取舍 |
 |---|---|---|
-| 客户端如何完成一次调用 | `mprpc/src/mprpcchannel.cc` 的 `MprpcChannel::CallMethod` | [RpcClient::call](../src/rpc.cpp#L248) 同样走序列化、连接、发送和接收的顺序。这里给整个调用设定截止时间，读完响应长度和完整正文后再解析。 |
+| 客户端如何完成一次调用 | `mprpc/src/mprpcchannel.cc` 的 `MprpcChannel::CallMethod` | [RpcClient::call](../src/rpc.cpp#L236) 同样走序列化、连接、发送和接收的顺序。这里给整个调用设定截止时间，读完响应长度和完整正文后再解析。 |
 | 服务端怎样拆包和分发 | `mprpc/src/rpcprovider.cc` 的 `RpcProvider::OnMessage` 和 `mprpc/src/rpcheader.proto` | [read_request](../src/rpc.cpp#L146) 在缓冲区积累出完整的一帧后解析 [Request](../proto/platform.proto)，再由 [PlatformStore](../src/platform_store.cpp#L166) 按任务命令分发。两边的消息格式不同。 |
-| epoll 怎样把事件交给连接 | `mymuduo/EventLoop.cc` 的 `EventLoop::loop`、`mymuduo/EPollPoller.cc` 的 `EPollPoller::poll`，以及 `mymuduo/TcpServer.cc` 的 `TcpServer::newConnection` | [RpcServer::run](../src/rpc.cpp#L295) 把接收连接、读取请求和发送响应放在一个事件循环里。课程源码还能继续追踪 `Channel` 和连接分配到 I/O 线程的过程。 |
+| epoll 怎样把事件交给连接 | `mymuduo/EventLoop.cc` 的 `EventLoop::loop`、`mymuduo/EPollPoller.cc` 的 `EPollPoller::poll`，以及 `mymuduo/TcpServer.cc` 的 `TcpServer::newConnection` | [RpcServer::run](../src/rpc.cpp#L283) 把接收连接、读取请求和发送响应放在一个事件循环里。课程源码还能继续追踪 `Channel` 和连接分配到 I/O 线程的过程。 |
 | `readv` 的两块缓冲各做什么 | `mymuduo/Buffer.cc` 的 `Buffer::readFd` | [NetworkBuffer::read_from](../src/network_buffer.cpp#L14) 同样先把数据读到现有空间，装不下的部分读到临时缓冲，再合并。这里还给单帧缓冲设了上限。 |
 
 先对照前两行，再看 [分段收发测试](../tests/rpc_test.cpp#L30)。它把一条请求拆开发送，最后检查收到的响应和原数据是否一致。当前平台使用 Ubuntu 安装的 Protobuf 和固定地址，课程归档里的 Protobuf 源码和 ZooKeeper 用于对照学习。

@@ -1,13 +1,9 @@
+#include "child_process.hpp"
 #include "rpc.hpp"
 
-#include <fcntl.h>
-#include <sys/prctl.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
-#include <array>
-#include <cerrno>
 #include <csignal>
 #include <filesystem>
 #include <iostream>
@@ -16,7 +12,6 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
-#include <system_error>
 #include <thread>
 
 namespace p = taskplatform;
@@ -29,77 +24,6 @@ constexpr std::size_t log_limit = 1024 * 1024;
 constexpr std::string_view truncated = "\n[worker: log limit reached; further output discarded]\n";
 volatile std::sig_atomic_t stopped = 0;
 void stop(int) { stopped = 1; }
-
-class Child {
-public:
-    Child(const std::string& executable, const std::string& ip, const std::string& port) {
-        int descriptors[2]{};
-        if (pipe2(descriptors, O_CLOEXEC) < 0) fail("pipe2");
-        read_ = platform::Socket(descriptors[0]);
-        platform::Socket write(descriptors[1]);
-        if (fcntl(read_.get(), F_SETFL, O_NONBLOCK) < 0) fail("fcntl");
-        const auto parent = getpid();
-        pid_ = fork();
-        if (pid_ < 0) fail("fork");
-        if (pid_ == 0) {
-            if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != parent) _exit(127);
-            if (dup2(write.get(), STDOUT_FILENO) < 0 || dup2(write.get(), STDERR_FILENO) < 0) _exit(127);
-            execl(executable.c_str(), executable.c_str(), ip.c_str(), port.c_str(), static_cast<char*>(nullptr));
-            _exit(127);
-        }
-    }
-
-    ~Child() { terminate(); }
-    Child(const Child&) = delete;
-    Child& operator=(const Child&) = delete;
-
-    std::string read_chunk() {
-        std::array<char, 16 * 1024> bytes{};
-        for (;;) {
-            const auto count = read(read_.get(), bytes.data(), bytes.size());
-            if (count > 0) return {bytes.data(), static_cast<std::size_t>(count)};
-            if (count == 0) {
-                eof_ = true;
-                return {};
-            }
-            if (errno == EINTR) continue;
-            if (errno == EAGAIN) return {};
-            fail("read task logs");
-        }
-    }
-
-    std::optional<int> exit_code() {
-        if (pid_ <= 0) return exit_code_;
-        int status = 0;
-        const auto waited = waitpid(pid_, &status, WNOHANG);
-        if (waited < 0 && errno != EINTR) fail("waitpid");
-        if (waited > 0) {
-            pid_ = -1;
-            exit_code_ = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
-        }
-        return exit_code_;
-    }
-
-    bool eof() const noexcept { return eof_; }
-
-    void terminate() noexcept {
-        if (pid_ > 0) {
-            kill(pid_, SIGKILL);
-            while (waitpid(pid_, nullptr, 0) < 0 && errno == EINTR) {}
-            pid_ = -1;
-            exit_code_ = 124;
-        }
-    }
-
-private:
-    [[noreturn]] static void fail(const char* message) {
-        throw std::system_error(errno, std::generic_category(), message);
-    }
-    platform::Socket read_;
-    pid_t pid_ = -1;
-    bool eof_ = false;
-    std::optional<int> exit_code_;
-};
 
 std::string new_session() {
     std::random_device random;
@@ -171,7 +95,7 @@ private:
             throw std::runtime_error("coordinator returned a task template this worker cannot execute");
         }
         const auto attempt = job.attempt_id();
-        Child child(executable_, ip_, port_);
+        platform::ChildProcess child({executable_, ip_, port_}, platform::ChildProcess::Mode::NonBlocking);
         const auto timeout = Clock::now() + 40s;
         const auto abandon = timeout + 5s;
         auto next_heartbeat = Clock::now();

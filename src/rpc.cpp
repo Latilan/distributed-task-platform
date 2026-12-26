@@ -185,18 +185,6 @@ bool flush_response(Connection& connection) {
 
 }  // namespace
 
-Socket::~Socket() {
-    if (fd_ >= 0) close(fd_);
-}
-
-Socket& Socket::operator=(Socket&& other) noexcept {
-    if (this != &other) {
-        if (fd_ >= 0) close(fd_);
-        fd_ = std::exchange(other.fd_, -1);
-    }
-    return *this;
-}
-
 std::string frame(const google::protobuf::MessageLite& message) {
     const auto size = message.ByteSizeLong();
     if (size > max_frame_size) throw std::length_error("RPC frame too large");

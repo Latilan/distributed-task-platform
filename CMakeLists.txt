@@ -6,7 +6,34 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    message(FATAL_ERROR "Build on Linux or in WSL2. The network layer uses epoll.")
+    message(FATAL_ERROR "Build on Linux or in WSL2. The process runner uses prctl.")
+endif()
+
+function(platform_target target)
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+    target_include_directories(${target} PRIVATE src)
+endfunction()
+
+add_library(task_process STATIC src/child_process.cpp)
+platform_target(task_process)
+
+add_executable(local_task src/local_task.cpp)
+target_link_libraries(local_task PRIVATE task_process)
+platform_target(local_task)
+
+include(CTest)
+if(BUILD_TESTING)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME local_execution COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/local_task_test.py $<TARGET_FILE:local_task>)
+        set_tests_properties(local_execution PROPERTIES TIMEOUT 15)
+    endif()
+endif()
+
+option(LOCAL_TASK_ONLY "Build just the standalone task runner" OFF)
+if(LOCAL_TASK_ONLY)
+    return()
 endif()
 
 find_package(Protobuf REQUIRED)
@@ -14,11 +41,6 @@ protobuf_generate_cpp(PROTO_SOURCE PROTO_HEADER proto/platform.proto)
 add_library(platform_proto STATIC ${PROTO_SOURCE} ${PROTO_HEADER})
 target_link_libraries(platform_proto PUBLIC protobuf::libprotobuf)
 target_include_directories(platform_proto PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
-
-function(platform_target target)
-    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
-    target_include_directories(${target} PRIVATE src)
-endfunction()
 
 add_library(platform_rpc STATIC src/network_buffer.cpp src/rpc.cpp)
 target_link_libraries(platform_rpc PUBLIC platform_proto)
@@ -40,11 +62,10 @@ target_link_libraries(taskctl PRIVATE platform_rpc)
 platform_target(taskctl)
 
 add_executable(platform_worker src/worker.cpp)
-target_link_libraries(platform_worker PRIVATE platform_rpc)
+target_link_libraries(platform_worker PRIVATE platform_rpc task_process)
 platform_target(platform_worker)
 add_dependencies(platform_worker platform_regression)
 
-include(CTest)
 if(BUILD_TESTING)
     add_executable(rpc_test tests/rpc_test.cpp)
     target_link_libraries(rpc_test PRIVATE platform_rpc)
@@ -56,7 +77,6 @@ if(BUILD_TESTING)
     target_link_libraries(scenario_test PRIVATE platform_rpc)
     platform_target(scenario_test)
 
-    find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(NAME mysql_integration COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_demo.py --build ${CMAKE_CURRENT_BINARY_DIR} --verify)

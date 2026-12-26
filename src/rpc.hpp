@@ -1,6 +1,7 @@
 #pragma once
 
 #include "platform.pb.h"
+#include "unique_fd.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -15,19 +16,7 @@ namespace platform {
 
 constexpr std::size_t max_frame_size = 256 * 1024;
 
-class Socket {
-public:
-    explicit Socket(int fd = -1) noexcept : fd_(fd) {}
-    ~Socket();
-    Socket(Socket&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
-    Socket& operator=(Socket&& other) noexcept;
-    Socket(const Socket&) = delete;
-    Socket& operator=(const Socket&) = delete;
-    int get() const noexcept { return fd_; }
-
-private:
-    int fd_;
-};
+using Socket = UniqueFd;
 
 std::string frame(const google::protobuf::MessageLite& message);
 std::size_t frame_size(std::string_view header);

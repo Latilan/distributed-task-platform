@@ -17,7 +17,30 @@ taskctl ── Protobuf RPC ──► platformd ──► MySQL
 2. 在连接到 WSL 的窗口中打开文件夹 `/mnt/e/technical standard/distributed-task-platform`。
 3. 在该窗口的集成终端里编译和运行下方演示。Cursor 负责编辑，CMake、编译器和 MySQL 都在 Ubuntu 中运行。
 
-## 运行演示
+## 步骤 2 · 本机任务执行
+
+在 Cursor 的 WSL 终端进入项目根目录。下面只编译 `local_task`，无需 MySQL、Protobuf 或调度服务。运行自动测试需要 Python 3。
+
+```bash
+cmake -S . -B build-local -G Ninja -DLOCAL_TASK_ONLY=ON
+cmake --build build-local
+./build-local/local_task /usr/bin/wc -l src/worker.cpp
+ctest --test-dir build-local --output-on-failure
+```
+
+第一条任务统计源文件行数。接着故意让同一个程序读一个不存在的文件，观察日志和退出码。
+
+```bash
+./build-local/local_task /usr/bin/wc -l missing-file.cpp > build-local/task.log
+echo $?
+cat build-local/task.log
+```
+
+`local_task <可执行文件路径> [参数...]` 按路径直接执行程序，请传入绝对路径或 `./` 开头的路径。子进程的标准输出和标准错误合并后实时转发到标准输出。执行摘要单独写到标准错误，包含成败、退出码和耗时。上一例中，终端会显示 `FAILED exit=1`，错误详情在日志文件里。要查看退出码，请紧接任务执行 `echo $?`。
+
+本机模式适合会自行结束的前台任务，使用当前用户权限，无自动超时。只有本机命令行允许指定程序。远程 Worker 仍然只运行固定的回归程序。
+
+## 运行完整平台演示
 
 在 WSL2 Ubuntu 的项目目录中安装编译和数据库依赖。开发机器已装好这些依赖。
 
@@ -36,7 +59,13 @@ ctest --test-dir build --output-on-failure
 python3 scripts/run_demo.py --benchmark 40
 ```
 
-CTest 包含 TCP 分段、较大响应、超时测试以及需要 MySQL 的端到端测试。基准命令测量固定回归任务的排队与执行耗时，结果取决于当前机器和负载。
+完整构建也提供 `./build/local_task`。可以用它执行项目自带的 RPC 测试，测试会自行启动本机回环服务。
+
+```bash
+./build/local_task /usr/bin/ctest --test-dir build -R '^rpc_transport$' --output-on-failure
+```
+
+CTest 包含本机执行、TCP 分段、较大响应、超时测试以及需要 MySQL 的端到端测试。基准命令测量固定回归任务的排队与执行耗时，结果取决于当前机器和负载。
 
 ## 手动操作
 
