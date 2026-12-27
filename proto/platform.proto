@@ -19,6 +19,7 @@ enum Operation {
   WATCH = 14;
   DRAIN = 15;
   RESUME = 16;
+  EVENTS = 17;
 }
 
 enum State {
@@ -57,6 +58,8 @@ message Request {
   string comment = 11;
   bytes data = 12;
   optional State known_state = 13;
+  uint64 after_event_id = 14;
+  bool wait_for_events = 15;
 }
 
 message Attempt {
@@ -87,6 +90,19 @@ message Comment {
   string created_at = 5;
 }
 
+message TaskEvent {
+  uint64 id = 1;
+  uint64 attempt_id = 2;
+  string created_at_utc = 3;
+  oneof payload {
+    State state = 4;
+    bytes log_chunk = 5;
+    Comment comment = 6;
+  }
+  string worker = 7;
+  optional int32 exit_code = 8;
+}
+
 message Worker {
   string name = 1;
   string environment = 2;
@@ -106,4 +122,6 @@ message Reply {
   repeated Task tasks = 8;
   repeated Comment comments = 9;
   repeated Worker workers = 10;
+  repeated TaskEvent events = 11;
+  bool more_events = 12;
 }

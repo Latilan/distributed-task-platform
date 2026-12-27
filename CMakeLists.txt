@@ -58,7 +58,7 @@ add_executable(single_worker_server src/single_worker_server.cpp)
 target_link_libraries(single_worker_server PRIVATE single_worker_store)
 platform_target(single_worker_server)
 
-add_executable(taskctl src/cli.cpp)
+add_executable(taskctl src/cli.cpp src/task_feed.cpp)
 target_link_libraries(taskctl PRIVATE platform_rpc)
 platform_target(taskctl)
 
@@ -111,6 +111,10 @@ if(BUILD_TESTING)
         add_test(NAME multi_worker_scheduling COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_multi_worker.py --build ${CMAKE_CURRENT_BINARY_DIR})
         set_tests_properties(multi_worker_scheduling PROPERTIES TIMEOUT 180)
+
+        add_test(NAME task_collaboration COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_collaboration.py --build ${CMAKE_CURRENT_BINARY_DIR})
+        set_tests_properties(task_collaboration PROPERTIES TIMEOUT 180)
 
         add_test(NAME mysql_integration COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_demo.py --build ${CMAKE_CURRENT_BINARY_DIR} --verify)

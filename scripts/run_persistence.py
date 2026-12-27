@@ -70,6 +70,7 @@ def run(build, work):
                 raise AssertionError(queued)
             ctl("comment", attempt, "dev", "步骤 4：回归测试通过")
             comments = ctl("comments", attempt)
+            events = ctl("events", task)
             if "回归测试通过" not in comments:
                 raise AssertionError(comments)
             before = history(database)
@@ -97,6 +98,8 @@ def run(build, work):
                     raise AssertionError("status, IDs or timestamps changed after coordinator restart")
                 if ctl("logs", attempt) != logs or ctl("comments", attempt) != comments:
                     raise AssertionError("persisted log or comment mismatch")
+                if ctl("events", task) != events:
+                    raise AssertionError("event history changed during database or server restart")
                 print("PASS coordinator restart preserved queue, result, logs and comments", flush=True)
                 restarted.enter_context(managed_process(
                     [build / "platform_worker", "127.0.0.1", port, "worker-b", "later"],

@@ -1,4 +1,5 @@
 #include "rpc.hpp"
+#include "task_feed.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -13,6 +14,8 @@ constexpr char usage[] =
     "  submit <environment> [rpc-regression|rpc-soak] | list | status <task-id> | retry <task-id>\n"
     "  workers | drain <worker> | resume <worker>\n"
     "  watch <task-id>        | logs <attempt-id>\n"
+    "  events <task-id> [after-event-id] | follow <task-id> [after-event-id]\n"
+    "  chat <task-id> <author>\n"
     "  comment <attempt-id> <author> \"text\" | comments <attempt-id>\n";
 
 p::Reply invoke(const platform::RpcClient& client, const p::Request& request) {
@@ -88,6 +91,15 @@ int main(int argc, char** argv) {
         const platform::RpcClient client(argv[1], platform::parse_port(argv[2]));
         const std::string_view command = argv[3];
         p::Request request;
+        if ((command == "events" || command == "follow") && (argc == 5 || argc == 6)) {
+            const auto cursor = argc == 6 && std::string_view(argv[5]) != "0" ? platform::parse_id(argv[5]) : 0;
+            platform::read_events(client, platform::parse_id(argv[4]), cursor, command == "follow");
+            return 0;
+        }
+        if (command == "chat" && argc == 6) {
+            platform::chat(client, platform::parse_id(argv[4]), argv[5]);
+            return 0;
+        }
         if (command == "watch" && argc == 5) {
             watch(client, platform::parse_id(argv[4]));
             return 0;

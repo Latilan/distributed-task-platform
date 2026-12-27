@@ -10,10 +10,11 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 python3 scripts/run_persistence.py
 python3 scripts/run_multi_worker.py
+python3 scripts/run_collaboration.py
 python3 scripts/run_demo.py --verify
 ```
 
-完整构建的 CTest 通过 7/7 组。另用 Debug 构建 `SINGLE_WORKER_ONLY=ON` 通过 4/4 组，跳过三组 MySQL 测试。步骤 2 的 `LOCAL_TASK_ONLY=ON` 此前通过 1/1 组。
+完整构建的 CTest 通过 8/8 组。另用 Debug 构建 `SINGLE_WORKER_ONLY=ON` 通过 4/4 组，跳过四组 MySQL 测试。步骤 2 的 `LOCAL_TASK_ONLY=ON` 此前通过 1/1 组。
 
 | 验证 | 本地结果 |
 |---|---|
@@ -55,6 +56,15 @@ python3 scripts/run_demo.py --verify
 | 故障与重跑 | 暂停 worker-b 后，任务 18 的执行 18 变为 `UNKNOWN`，保留 179 字节日志。显式重跑产生执行 19，worker-a 完成 54 次回显校验，退出码 0，记录 1,611 字节日志。旧进程恢复后迟到的心跳被拒绝。 |
 
 另用启动脚本验证同名配置被拒绝、未知节点不能暂停、未支持的任务模板不能提交。在临时目录中强制结束一个 Worker，剩余节点仍能接单。关闭并重新启动三个节点后，暂停状态仍在，恢复接单后能执行新任务。
+
+## 步骤 6 双客户端演练
+
+在同一个 WSL 中运行两个独立的 `taskctl chat` 客户端，使用临时数据库、调度服务和真实 Worker 进程。
+
+- 两端互发中文留言。第一次执行故意缺少测试程序，得到退出码 127。重启调度服务后，原两个客户端重连，任务重跑成功。一次运行共记录 24 条事件，两个客户端输出与历史回放逐字一致。日志拆分方式可能影响实际事件条数。
+- 给旧执行补充留言后，聊天窗口的新回复仍归入最新执行。另一项任务的留言没有混入当前任务。服务端拒绝使用其他任务的事件编号续收。
+- 检查多页回放、从指定编号开始的持续订阅和末尾空响应。用临时触发器让事件写入失败，确认留言和通知同时回滚。另在 RPC 故障测试中核对重复领取、续租、重复日志和重复完成回报不会产生多余事件。
+- 单独在临时库中模拟旧数据升级，连续应用两次建表脚本只得到一条初始状态快照，原留言与日志仍可查询。再分 10 次各追加 16 KiB，跨页读回全部 10 个片段。持久化测试也核对了 MySQL 和调度服务重启前后的事件内容。
 
 ## 小规模性能观测
 

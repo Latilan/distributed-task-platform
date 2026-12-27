@@ -173,6 +173,7 @@ public:
         case p::RETRY: return retry(request.task_id());
         case p::COMMENT: return comment(request);
         case p::COMMENTS: return comments(request);
+        case p::EVENTS: return events(request);
         case p::LIST: return list();
         case p::WORKERS: return workers();
         case p::DRAIN: return set_draining(request.worker(), true);
@@ -433,6 +434,53 @@ private:
             item.set_body(value(row, 2));
             item.set_created_at(value(row, 3));
             reply.set_offset(item.id());
+        }
+        return reply;
+    }
+
+    p::Reply events(const p::Request& request) {
+        const auto task = decimal(request.task_id());
+        const auto cursor = decimal(request.after_event_id());
+        if (request.after_event_id() == 0) {
+            if (db_.query("SELECT id FROM tasks WHERE id=" + task).empty())
+                return response(p::NOT_FOUND, "task does not exist");
+        } else if (db_.query("SELECT id FROM task_events WHERE task_id=" + task + " AND id=" + cursor).empty()) {
+            return response(p::INVALID, "event cursor does not belong to this task");
+        }
+
+        // Each log append is at most 16 KiB. Leave space for framing and metadata,
+        // and read one extra row to detect pagination without a second count query.
+        constexpr std::size_t page = 8;
+        const auto rows = db_.query(
+            "SELECT e.id,e.attempt_id,DATE_FORMAT(e.created_at,'%Y-%m-%dT%H:%i:%s.%fZ'),"
+            "e.state,a.worker,a.exit_code,SUBSTRING(a.log_bytes,e.log_start+1,e.log_length),"
+            "c.id,c.author,c.body,c.created_at FROM task_events e "
+            "JOIN attempts a ON a.id=e.attempt_id LEFT JOIN comments c ON c.id=e.comment_id "
+            "WHERE e.task_id=" + task + " AND e.id>" + cursor +
+            " ORDER BY e.id LIMIT " + decimal(page + 1));
+        p::Reply reply;
+        reply.set_more_events(rows.size() > page);
+        for (std::size_t i = 0; i < std::min(rows.size(), page); ++i) {
+            const auto& row = rows[i];
+            auto& event = *reply.add_events();
+            event.set_id(number(row, 0));
+            event.set_attempt_id(number(row, 1));
+            event.set_created_at_utc(value(row, 2));
+            if (row[3]) {
+                event.set_state(static_cast<p::State>(number(row, 3)));
+                if (event.state() != p::QUEUED && row[4]) event.set_worker(value(row, 4));
+                if (event.state() == p::SUCCEEDED || event.state() == p::FAILED)
+                    event.set_exit_code(std::stoi(value(row, 5)));
+            } else if (row[6]) {
+                event.set_log_chunk(value(row, 6));
+            } else {
+                auto& comment = *event.mutable_comment();
+                comment.set_id(number(row, 7));
+                comment.set_attempt_id(event.attempt_id());
+                comment.set_author(value(row, 8));
+                comment.set_body(value(row, 9));
+                comment.set_created_at(value(row, 10));
+            }
         }
         return reply;
     }

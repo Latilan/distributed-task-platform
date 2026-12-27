@@ -154,6 +154,19 @@ int main(int argc, char** argv) {
         logs.set_op(p::LOGS);
         logs.set_attempt_id(job.attempt_id());
         check(successful(client, logs).data() == "before disconnect\n", "lost or duplicated log bytes");
+        p::Request timeline;
+        timeline.set_op(p::EVENTS);
+        timeline.set_task_id(job.task_id());
+        const auto feed = successful(client, timeline);
+        check(feed.events_size() == 7 && !feed.more_events(), "a replay or heartbeat created an event");
+        check(feed.events(0).has_state() && feed.events(0).state() == p::QUEUED &&
+              feed.events(1).state() == p::RUNNING &&
+              feed.events(2).log_chunk() == "before disconnect\n" &&
+              feed.events(3).state() == p::UNKNOWN && feed.events(3).attempt_id() == job.attempt_id() &&
+              feed.events(4).attempt_id() == new_run.attempt_id() && feed.events(4).state() == p::QUEUED &&
+              feed.events(5).state() == p::RUNNING && !feed.events(5).has_exit_code() &&
+              feed.events(6).state() == p::FAILED && feed.events(6).exit_code() == 17,
+              "event history did not preserve state transitions across retry");
         std::cout << "PASS lost heartbeat => UNKNOWN; retained logs, isolated retry and rejected late result\n";
         return 0;
     } catch (const std::exception& error) {

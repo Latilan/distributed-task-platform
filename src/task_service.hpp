@@ -43,7 +43,10 @@ inline RpcServer::DeferredHandler with_watch(RpcServer::Handler handle) {
     return [handle = std::move(handle)](const taskplatform::Request& request, bool timed_out)
         -> std::optional<taskplatform::Reply> {
         auto reply = handle(request);
-        if (request.op() != taskplatform::WATCH || !succeeded(reply) || timed_out) return reply;
+        if (!succeeded(reply) || timed_out) return reply;
+        if (request.op() == taskplatform::EVENTS && request.wait_for_events() && !reply.events_size())
+            return std::nullopt;
+        if (request.op() != taskplatform::WATCH) return reply;
         const auto& latest = reply.tasks(0).attempts(0);
         if (!request.has_known_state() || request.attempt_id() != latest.id() ||
             request.known_state() != latest.state() || request.offset() != latest.log_size()) return reply;

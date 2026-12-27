@@ -164,6 +164,52 @@ for i in {1..12}; do ./build/taskctl 127.0.0.1 7404 submit linux; done
 
 本次验证使用同一台 WSL 中的独立进程，通过回环 TCP 通信。跨主机部署时，在可信隔离网络中按下方手动方式启动 MySQL，给 `platformd` 传入监听的内网 IPv4 地址，如 `./build/platformd "$HOME/.local/state/distributed-task-platform/mysql/mysql.sock" 7400 10 192.168.1.10`。其他机器使用相同版本的 `platform_worker` 和同目录下的 `platform_regression`，将连接地址换成调度机实际地址。RPC 尚未实现认证和加密，请勿暴露到公网。
 
+## 步骤 6 · 任务协作与实时通知
+
+两位同事可以在各自的终端跟进同一项任务。比如测试失败后，一人指出缺少哪个程序，另一人修好环境后重跑。两人都能看见新执行的日志和结果，原来的讨论仍然标有旧执行编号。
+
+### 一键演示
+
+在 WSL 项目根目录使用完整构建。下方脚本在临时 MySQL 上启动两个聊天客户端，演示中文留言、调度服务重启、失败重跑和断点续收。脚本会故意让第一次执行找不到测试程序，最后显示 `PASS task collaboration` 表示验证通过。
+
+```bash
+cmake --build build
+python3 scripts/run_collaboration.py
+```
+
+### 两个人一起操作
+
+先退出旧版启动器并重新编译。终端 1 执行 `python3 scripts/start_platform.py`，看到 `Ready` 后，在终端 2 执行以下命令。使用步骤 5 的多节点启动方式也可以。
+
+```bash
+./build/taskctl 127.0.0.1 7404 submit linux rpc-soak
+```
+
+假设返回 `task=18 attempt=19`，两人都用任务编号 18。实际使用时请换成这次返回的 `task`。
+
+```bash
+# 终端 2
+./build/taskctl 127.0.0.1 7404 chat 18 alice
+
+# 终端 3
+./build/taskctl 127.0.0.1 7404 chat 18 bob
+```
+
+直接输入中文留言，回车发送。输入 `/quit` 退出。每个客户端先显示历史，再持续接收新状态、日志和留言。任务完成后仍可继续讨论。发送时留言归入当前已显示的最新执行，重跑后会跟随新执行。若需补充旧执行的说明，用 `comment` 指明执行编号。
+
+| 需求 | 在 `./build/taskctl 127.0.0.1 7404` 后追加 |
+|---|---|
+| 查看任务的完整事件记录并退出 | `events 18` |
+| 持续观察，按 Ctrl+C 结束 | `follow 18` |
+| 上次最后看到 `event=42`，只接收此后的事件 | `follow 18 42`，或 `events 18 42` 只补一次 |
+| 只关注当前执行，结束后退出 | `watch 18` |
+| 给指定执行留言或查讨论记录 | `comment 19 alice "已补齐测试程序"` 或 `comments 19` |
+| 取回未转义的原始日志 | `logs 19` |
+
+**使用边界**。消息通过平台的 RPC 长轮询显示在终端。持续订阅建立后，调度服务短暂中断时会自动重连。手动关闭客户端后，重新启动可传入同一任务的最后一个事件编号。发送留言若提示未确认，请先查历史，以免重复发送。署名只用于显示，可用 1 至 48 个英文字母、数字、点、横线或下划线，消息为单行纯文本，最多 1000 字节。当前没有用户认证，请只在可信环境使用。
+
+**升级旧库**。项目启动器会执行 [schema.sql](sql/schema.sql) 并自动补建事件表和触发器。手动部署需先在项目库执行该脚本，建表账户需有创建触发器的权限。本机使用 MySQL 8.0.46 验证。旧执行会补一条升级时的状态快照，之前的日志和留言仍通过 `logs`、`comments` 查询。步骤 3 的纯内存服务仅支持原有的 `watch`，协作功能需要 MySQL 版 `platformd`。
+
 ## 运行完整平台演示
 
 在 WSL2 Ubuntu 的项目目录中安装编译和数据库依赖。开发机器已装好这些依赖。
@@ -189,7 +235,7 @@ python3 scripts/run_demo.py --benchmark 40
 ./build/local_task /usr/bin/ctest --test-dir build -R '^rpc_transport$' --output-on-failure
 ```
 
-CTest 包含本机执行、RPC 收发、单节点队列和执行、MySQL 持久化、多节点调度与完整平台集成测试。基准命令测量固定回归任务的排队与执行耗时，结果取决于当前机器和负载。
+CTest 包含本机执行、RPC 收发、单节点队列和执行、MySQL 持久化、多节点调度、任务协作与完整平台集成测试。基准命令测量固定回归任务的排队与执行耗时，结果取决于当前机器和负载。
 
 ## 手动操作
 
