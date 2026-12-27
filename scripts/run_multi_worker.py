@@ -48,8 +48,7 @@ def check_batch(ctl, work, jobs, canary, unmatched):
 
 
 def check_locked_head(database, ctl):
-    # The coordinator has one event loop. Hold a real row lock in a separate SQL
-    # session so this check cannot pass merely by serializing the RPC requests.
+    # Hold a real row lock in a separate SQL session while a worker claims another job.
     ctl("drain", "worker-c")
     head, locked = ctl.submit("canary")
     following, free = ctl.submit("canary")

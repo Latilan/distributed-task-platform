@@ -58,9 +58,10 @@ public:
     RpcServer(const std::string& bind_address, std::uint16_t port, Handler handler);
     RpcServer(const std::string& bind_address, std::uint16_t port, DeferredHandler handler);
     std::uint16_t port() const;
-    // Normal callbacks run serially on the calling thread. An optional stateless
-    // ECHO callback runs concurrently on the connection's I/O thread.
-    void run(const std::atomic<bool>& stop, std::size_t io_threads = 2, Handler echo = {});
+    // In-memory handlers default to one consumer. Parallel handlers must be thread-safe.
+    // Stateless ECHO runs on the connection's I/O thread.
+    void run(const std::atomic<bool>& stop, std::size_t io_threads = 2, Handler echo = {},
+             std::size_t consumers = 1);
 
 private:
     Socket listener_;

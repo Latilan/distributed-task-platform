@@ -39,9 +39,9 @@
 接着打开 [platform_store.cpp](../src/platform_store.cpp)，用 Cursor 搜索以下函数。
 
 1. **提交与事务**。在 `submit` 中，先插入任务，再把新生成的 ID 交给 `insert_attempt`。两条写入共用一个事务。`commit` 成功前如果抛出异常，栈上的 `Transaction` 在析构时尝试回滚。演练脚本在临时库中让第二条写入失败，用另一个连接核对任务表中也没有多余的行。自增编号即使跳号也不代表任务丢失。
-2. **领取与行锁**。在 `claim` 中找 `FOR UPDATE SKIP LOCKED`。事务先检查当前会话已有的执行，再找环境匹配的排队记录，最后更新归属和租约。对照 `attempts_queue(state, id)` 与 `attempts_expiry(state, lease_until)`，分别看按编号取队列和查过期记录需要哪些列。要判断实际使用哪个索引，可对对应的 SELECT 执行 EXPLAIN。
+2. **领取与行锁**。从 `claim` 进入 `next_job`，找到 `FOR UPDATE SKIP LOCKED`。事务先检查当前会话已有的执行，再找环境匹配的排队记录，最后更新归属和租约。对照 `attempts_queue(state, id)` 与 `attempts_expiry(state, lease_until)`，分别看按编号取队列和查过期记录需要哪些列。要判断实际使用哪个索引，可对对应的 SELECT 执行 EXPLAIN。
 3. **日志与结果**。在 `append_log` 里看为什么用 `OCTET_LENGTH` 对照偏移。日志按字节保存，重复收到相同片段会返回原确认位置。`finish` 记录退出码和完成时间。`status` 查任务及其执行历史，`logs` 按执行 ID 分块读取。
-4. **连接恢复**。在 `Database::fail` 和 `Impl::handle` 中看断线标记。新请求可以新建连接并重新设置 UTC 时区和锁等待超时。提交响应丢失时，原事务可能已经生效。服务端不会自动重放这次提交。Worker 的领取、日志和结果回报各自有会话、偏移或执行 ID 校验。
+4. **连接恢复**。在 `Database::fail` 和 `StoreSession::handle` 中看断线标记。新请求可以新建连接并重新设置 UTC 时区、隔离级别和锁等待超时。提交响应丢失时，原事务可能已经生效。服务端不会自动重放这次提交。Worker 的领取、日志和结果回报各自有会话、偏移或执行 ID 校验。
 
 对照 [恢复演练](../scripts/run_persistence.py) 的两次查询，找出从 `QUEUED` 变为 `SUCCEEDED` 的那一行。它的执行编号与排队时间应保持不变。运行中的任务若失去心跳，平台会在租约过期后标为 `UNKNOWN`，由用户决定是否重跑。
 
@@ -50,7 +50,7 @@
 先运行 `python3 scripts/run_multi_worker.py`，对照 [演练脚本](../scripts/run_multi_worker.py) 和 [调度逻辑](../src/platform_store.cpp)。按下面的顺序跟踪一次调度。
 
 1. **竞争领取**。两个 `linux` Worker 各自发送 `CLAIM`。在 `claim` 里，调度器锁定节点记录，检查名字和会话。若上次分配的响应丢了，原会话可以查回已经分配的执行。单个 Worker 一次只处理一项任务。
-2. **选择任务**。没有现有分配时，在匹配环境的待执行记录里按执行编号取一项。事务内的 `FOR UPDATE SKIP LOCKED` 会跳过其他事务已锁住的记录。服务端使用一个业务线程处理数据库请求，所以演练另开一个 MySQL 会话锁住队首，观察下一项先完成。由此也能看出，执行完成顺序不一定等于提交顺序。
+2. **选择任务**。没有现有分配时，在匹配环境的待执行记录里按执行编号取一项。事务内的 `FOR UPDATE SKIP LOCKED` 会跳过其他事务已锁住的记录。演练另开一个 MySQL 会话锁住队首，观察下一项先完成。由此也能看出，执行完成顺序不一定等于提交顺序。
 3. **暂停接单**。对照 `set_draining` 和 `claim`。二者先锁定同一条节点记录，维护标记放在 `worker_drains` 表中。已经分配的任务可以继续续租，新任务等其他匹配节点领取。暂停接单的节点可以保持在线。
 4. **确认与续租**。在 [Worker::run](../src/worker.cpp) 里找到第一次 `HEARTBEAT`，看它为什么发生在启动子进程前。执行期间约每 750 毫秒续租一次。演练的租约是 5 秒，长任务运行约 8 秒，足以观察一次续租是否生效。
 5. **断联与重跑**。脚本用 `SIGSTOP` 暂停一个 Worker，它启动的测试子进程仍可能继续运行。失去心跳只能说明结果不确定。演练显式调用 `retry` 创建新执行，再用 `SIGCONT` 恢复旧进程。在 `owned_attempt`、`heartbeat`、`append_log` 和 `finish` 里找出执行 ID、节点名、会话以及状态的校验。
@@ -79,7 +79,18 @@
 4. **客户端读得很慢怎么办？** 看 `on_socket` 的 `sent` 和 `update`。写不完时保留发送位置，关注 `EPOLLOUT`，暂停读取新请求。单轮最多尝试 8 次发送。对照测试里的 `slow_reader`，观察另一个客户端能否及时收到回复。
 5. **怎样防止串包？** 连接在所属线程有独立递增编号。即使系统复用文件描述符，旧请求的迟到结果也找不到新连接。在 [RpcSession::call](../src/rpc.cpp) 中，客户端出错时也会关闭旧连接。可在 [rpc_test.cpp](../tests/rpc_test.cpp) 里看超时后的下一次调用。
 
-最后运行 `./build/rpc_bench 16 500 2`。把最后一个参数改为 1 再试一次，记录两次的 P99。想一想，网络线程增加时，哪些请求还要等同一个 MySQL 会话？
+最后运行 `./build/rpc_bench 16 500 2`。把最后一个参数改为 1 再试一次，记录两次的 P99。想一想，这个程序有没有经过数据库连接池？
+
+## 步骤 8 · 数据库并发和故障恢复
+
+先运行 `python3 scripts/run_faults.py`。把调度器的 I/O 线程、业务线程和独立的 Worker 进程区分开。可以沿着下面四个问题阅读。
+
+1. **一个查询慢了，另一个任务还能查状态吗？** 在 [RpcServer::run](../src/reactor.cpp) 找到 `consume`。默认四个消费者从同一个有界队列取请求。在 [PlatformStore::Pool](../src/platform_store.cpp) 找到两次加锁，分别用于借出、归还会话。SQL 在锁外执行，每个请求独占一个会话，异常退出也会通过析构归还。长轮询等待期间已释放会话。所有连接都忙时，新的数据库操作仍要排队。
+2. **为什么开启并发后出现死锁？** 在一次真实压测里，清理租约的 UPDATE 先持有 `attempts_expiry` 二级索引记录锁，再请求主键锁。同时 `FINISH` 先持有同一行的主键锁，更新状态时又需要二级索引锁。现在 `expire_attempts` 用普通查询取候选编号，逐条从主键进入更新，在 UPDATE 条件里再次检查状态和到期时间。思考在这两步之间心跳恰好续租时会发生什么。
+3. **两个节点同时看见待执行记录，谁能拿到？** 会话使用 `READ COMMITTED`。`next_job` 每页筛选 16 条环境匹配的候选，再按主键锁定并复查 `state=0`。其他节点已经锁住的行会被跳过。领取和心跳都先锁 Worker 再锁执行。对照 [scenario_test.cpp](../tests/scenario_test.cpp) 的两客户端竞争测试，以及 [run_multi_worker.py](../scripts/run_multi_worker.py) 中人为锁定队首的测试。
+4. **消息编号为什么可能跳过一条尚未提交的留言？** 自增编号可以先分配后提交。若同一任务的两个事务乱序提交，订阅者可能先读到较大编号。现在 `comment` 先共享锁定任务行以协调重跑，再独占锁定最新执行行，与状态、日志的写入排队。给旧执行留言也遵循相同顺序。对照 [run_faults.py](../scripts/run_faults.py) 中实时订阅和历史回放的比较。
+
+再对比两种故障。`run_faults.py` 丢弃已提交的领取回复，Worker 在租约内重连并复用原分配。`run_vm_cluster.py` 让一台虚拟机直接消失，调度器无法确认进程结果。测试脚本等到 `UNKNOWN` 才主动调用 `retry`。同一业务动作可能已有外部副作用，平台没有承诺任意任务全局只执行一次。
 
 ## 继续阅读完整平台
 

@@ -52,7 +52,7 @@ struct Job {
     Clock::time_point deadline;
 };
 
-// One consumer on the original thread owns the store and its MySQL session.
+// All business threads pull work from this bounded queue.
 class DispatchQueue {
 public:
     bool submit(Job job) {
@@ -76,7 +76,7 @@ public:
     void report_failure() {
         std::lock_guard<std::mutex> lock(mutex_);
         failure_ = std::current_exception();
-        ready_.notify_one();
+        ready_.notify_all();
     }
 
 private:
@@ -361,8 +361,9 @@ private:
 
 }  // namespace
 
-void RpcServer::run(const std::atomic<bool>& stop, std::size_t io_threads, Handler echo) {
+void RpcServer::run(const std::atomic<bool>& stop, std::size_t io_threads, Handler echo, std::size_t consumers) {
     if (!io_threads || io_threads > 16) throw std::invalid_argument("io threads must be 1–16");
+    if (!consumers || consumers > 32) throw std::invalid_argument("consumers must be 1–32");
     DispatchQueue jobs;
     Loops loops;
     for (std::size_t i = 0; i < io_threads; ++i) loops.push_back(std::make_unique<IoLoop>(jobs, echo));
@@ -372,17 +373,8 @@ void RpcServer::run(const std::atomic<bool>& stop, std::size_t io_threads, Handl
         done = true;
         for (auto& thread : threads) thread.join();
     };
-    try {
-        for (std::size_t i = 0; i < io_threads; ++i) {
-            threads.emplace_back([&, i] {
-                try {
-                    loops[i]->run(done, i == 0 ? listener_.get() : -1, loops);
-                } catch (...) {
-                    jobs.report_failure();
-                }
-            });
-        }
-        while (!stop.load()) {
+    auto consume = [&] {
+        while (!done && !stop.load()) {
             auto job = jobs.take();
             if (!job || Clock::now() >= job->deadline) continue;
             auto request = job->request.lock();
@@ -397,6 +389,21 @@ void RpcServer::run(const std::atomic<bool>& stop, std::size_t io_threads, Handl
             }
             job->owner->complete(job->key, std::move(reply));
         }
+    };
+    auto launch = [&](auto fn) {
+        threads.emplace_back([&, fn] {
+            try {
+                fn();
+            } catch (...) {
+                jobs.report_failure();
+            }
+        });
+    };
+    try {
+        for (std::size_t i = 0; i < io_threads; ++i)
+            launch([&, i] { loops[i]->run(done, i == 0 ? listener_.get() : -1, loops); });
+        for (std::size_t i = 1; i < consumers; ++i) launch(consume);
+        consume();
     } catch (...) {
         shutdown();
         throw;

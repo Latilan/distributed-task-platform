@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
@@ -72,6 +73,7 @@ public:
         }
         execute("SET time_zone = '+00:00'");
         execute("SET SESSION innodb_lock_wait_timeout = 2");
+        execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED");
     }
 
     void execute(const std::string& sql) {
@@ -99,7 +101,8 @@ public:
     }
 
     std::uint64_t insert_id() const { return mysql_insert_id(connection_.get()); }
-    bool disconnected() const noexcept { return disconnected_; }
+    bool healthy() { return !disconnected_ && mysql_ping(connection_.get()) == 0; }
+    void discard() noexcept { disconnected_ = true; }
 
 private:
     [[noreturn]] void fail(const char* action) {
@@ -118,7 +121,7 @@ public:
     explicit Transaction(Database& db) : db_(db) { db_.execute("START TRANSACTION"); }
     ~Transaction() {
         if (active_) {
-            try { db_.execute("ROLLBACK"); } catch (...) {}
+            try { db_.execute("ROLLBACK"); } catch (...) { db_.discard(); }
         }
     }
     void commit() {
@@ -147,11 +150,9 @@ void describe_attempt(p::Attempt& attempt, const Row& row, std::size_t from = 0)
     else if (attempt.has_exit_code()) attempt.set_end_reason(p::PROCESS_EXITED);
 }
 
-}  // namespace
-
-class PlatformStore::Impl {
+class StoreSession {
 public:
-    Impl(const DatabaseConfig& configuration, unsigned int lease_seconds)
+    StoreSession(const DatabaseConfig& configuration, unsigned int lease_seconds)
         : configuration_(configuration), db_(configuration_),
           lease_until_("DATE_ADD(UTC_TIMESTAMP(6), INTERVAL " + decimal(lease_seconds) + " SECOND)"),
           active_after_("DATE_SUB(UTC_TIMESTAMP(6), INTERVAL " + decimal(lease_seconds) + " SECOND)") {}
@@ -159,7 +160,7 @@ public:
     p::Reply handle(const p::Request& request) {
         if (request.op() == p::ECHO) return echo_reply(request);
         // 只在下一次请求开始前重连。事务中途断线时不能在新会话继续执行或重放提交。
-        if (db_.disconnected()) db_ = Database(configuration_);
+        if (!db_.healthy()) db_ = Database(configuration_);
         expire_attempts();
         switch (request.op()) {
         case p::SUBMIT: return submit(request);
@@ -189,9 +190,16 @@ private:
     const std::string active_after_;
 
     void expire_attempts() {
-        // Write 4 only to running attempts so that an expired worker cannot resurrect one.
-        db_.execute("UPDATE attempts SET state=4,finished_at=UTC_TIMESTAMP(6),lease_until=NULL "
-                    "WHERE state=1 AND lease_until<=UTC_TIMESTAMP(6)");
+        // Scanning the expiry index FOR UPDATE takes secondary locks before the
+        // primary record, opposite to FINISH. Discover without locks, then use
+        // the primary key first and recheck the lease in the same UPDATE.
+        const auto expired = db_.query("SELECT id FROM attempts "
+                                       "WHERE state=1 AND lease_until<=UTC_TIMESTAMP(6)");
+        for (const auto& row : expired) {
+            db_.execute("UPDATE attempts FORCE INDEX (PRIMARY) SET state=4,"
+                        "finished_at=UTC_TIMESTAMP(6),lease_until=NULL WHERE id=" + decimal(number(row, 0)) +
+                        " AND state=1 AND lease_until<=UTC_TIMESTAMP(6)");
+        }
     }
 
     std::uint64_t insert_attempt(std::uint64_t task) {
@@ -253,6 +261,26 @@ private:
         return {};
     }
 
+    Rows next_job(const std::string& environment) {
+        // A locking JOIN may visit another environment's queue rows before
+        // checking the label. Only lock eligible primary keys, in FIFO order.
+        std::uint64_t cursor = 0;
+        constexpr std::size_t page = 16;
+        for (;;) {
+            auto candidates = db_.query(
+                "SELECT a.id,a.task_id,t.template_name FROM attempts a JOIN tasks t ON t.id=a.task_id "
+                "WHERE a.state=0 AND t.environment=" + environment + " AND a.id>" + decimal(cursor) +
+                " ORDER BY a.id LIMIT " + decimal(page));
+            for (const auto& row : candidates) {
+                cursor = number(row, 0);
+                auto locked = db_.query("SELECT id FROM attempts WHERE id=" + decimal(cursor) +
+                                        " AND state=0 FOR UPDATE SKIP LOCKED");
+                if (!locked.empty()) return {row};
+            }
+            if (candidates.size() < page) return {};
+        }
+    }
+
     p::Reply claim(const p::Request& request) {
         if (!valid_worker(request) || !valid_name(request.environment())) {
             return response(p::INVALID, "invalid worker name, session, or environment");
@@ -279,14 +307,11 @@ private:
         // A claim retried after its reply was lost returns the worker's existing assignment.
         auto rows = db_.query("SELECT a.id,a.task_id,t.template_name FROM attempts a "
                               "JOIN tasks t ON t.id=a.task_id WHERE a.state=1 AND " +
-                              worker_filter(request) + " ORDER BY a.id LIMIT 1 FOR UPDATE");
+                              worker_filter(request) + " AND a.lease_until>UTC_TIMESTAMP(6)"
+                              " ORDER BY a.id LIMIT 1 FOR UPDATE OF a");
         // 暂停只拦截新分配。领取响应丢失后，同一会话仍能拿回已经分配的任务。
         const bool draining = number(current, 3) != 0;
-        if (rows.empty() && !draining) {
-            rows = db_.query("SELECT a.id,a.task_id,t.template_name FROM attempts a "
-                             "JOIN tasks t ON t.id=a.task_id WHERE a.state=0 AND t.environment=" +
-                             environment + " ORDER BY a.id LIMIT 1 FOR UPDATE SKIP LOCKED");
-        }
+        if (rows.empty() && !draining) rows = next_job(environment);
         if (rows.empty()) {
             transaction.commit();
             return {};
@@ -308,7 +333,12 @@ private:
     }
 
     p::Reply heartbeat(const p::Request& request) {
+        if (!valid_worker(request)) return response(p::CONFLICT, "invalid worker identity");
         Transaction transaction(db_);
+        // Same lock order as CLAIM. Do not let a superseded session renew.
+        if (db_.query("SELECT name FROM workers WHERE name=" + sql_text(request.worker()) +
+                      " AND session_id=" + sql_text(request.session()) + " FOR UPDATE").empty())
+            return response(p::CONFLICT, "worker session changed");
         const auto rows = owned_attempt(request, state_with_lease);
         if (rows.empty() || number(rows.front(), 0) != p::RUNNING) {
             return response(p::CONFLICT, "attempt is no longer owned and running");
@@ -407,13 +437,22 @@ private:
             std::any_of(body.begin(), body.end(), [](unsigned char ch) { return ch < 32 || ch == 127; })) {
             return response(p::INVALID, "comment requires a valid author and 1–1000 bytes of plain text");
         }
-        if (db_.query("SELECT id FROM attempts WHERE id=" + decimal(request.attempt_id())).empty()) {
+        const auto rows = db_.query("SELECT task_id FROM attempts WHERE id=" + decimal(request.attempt_id()));
+        if (rows.empty()) {
             return response(p::NOT_FOUND, "attempt does not exist");
         }
+        // Serialize event IDs for one task before INSERT, even for a comment on
+        // an old attempt. RETRY locks the task first; log/state changes lock the
+        // latest attempt. Otherwise an earlier event ID could commit after a cursor.
+        Transaction transaction(db_);
+        const auto task = decimal(number(rows.front(), 0));
+        db_.query("SELECT id FROM tasks WHERE id=" + task + " FOR SHARE");
+        db_.query("SELECT id FROM attempts WHERE task_id=" + task + " ORDER BY id DESC LIMIT 1 FOR UPDATE");
         db_.execute("INSERT INTO comments(attempt_id,author,body) VALUES(" + decimal(request.attempt_id()) + "," +
                     sql_text(request.author()) + "," + sql_text(body) + ")");
         p::Reply reply;
         reply.set_offset(db_.insert_id());
+        transaction.commit();
         return reply;
     }
 
@@ -519,12 +558,55 @@ private:
     }
 };
 
-PlatformStore::PlatformStore(DatabaseConfig configuration, unsigned int lease_seconds)
-    : implementation_(std::make_unique<Impl>(configuration, lease_seconds)) {}
+struct MysqlThread {
+    MysqlThread() {
+        if (mysql_thread_init()) throw std::runtime_error("mysql_thread_init failed");
+    }
+    ~MysqlThread() { mysql_thread_end(); }
+};
+
+}  // namespace
+
+// Each consumer borrows at most one session. No pool mutex is held during SQL.
+class PlatformStore::Pool {
+public:
+    Pool(const DatabaseConfig& config, unsigned int lease, std::size_t size) {
+        sessions_.reserve(size);
+        for (std::size_t i = 0; i < size; ++i)
+            sessions_.push_back(std::make_unique<StoreSession>(config, lease));
+    }
+
+    p::Reply handle(const p::Request& request) {
+        thread_local MysqlThread mysql_thread;
+        std::unique_ptr<StoreSession> session;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (sessions_.empty()) return response(p::INTERNAL, "database pool busy");
+            session = std::move(sessions_.back());
+            sessions_.pop_back();
+        }
+        struct ReturnSession {
+            Pool& pool;
+            std::unique_ptr<StoreSession> session;
+            ~ReturnSession() {
+                std::lock_guard<std::mutex> lock(pool.mutex_);
+                pool.sessions_.push_back(std::move(session));
+            }
+        } loan{*this, std::move(session)};
+        return loan.session->handle(request);
+    }
+
+private:
+    std::mutex mutex_;
+    std::vector<std::unique_ptr<StoreSession>> sessions_;
+};
+
+PlatformStore::PlatformStore(const DatabaseConfig& configuration, unsigned int lease_seconds, std::size_t pool_size)
+    : pool_(std::make_unique<Pool>(configuration, lease_seconds, pool_size)) {}
 PlatformStore::~PlatformStore() = default;
 
 p::Reply PlatformStore::handle(const p::Request& request) {
-    return implementation_->handle(request);
+    return pool_->handle(request);
 }
 
 }  // namespace platform

@@ -1,0 +1,154 @@
+[
+  {
+    "success": 200,
+    "workers": 4,
+    "clients": 4,
+    "pool": 4,
+    "active_workers": 4,
+    "elapsed_s": 6.782,
+    "tasks_per_s": 29.49,
+    "resources": {
+      "platformd": {
+        "avg_cpu_pct": 17.55,
+        "peak_rss_mib": 11.63
+      },
+      "mysqld": {
+        "avg_cpu_pct": 51.17,
+        "peak_rss_mib": 168.42
+      },
+      "workers": {
+        "avg_cpu_pct": 3.54,
+        "peak_rss_mib": 24.32
+      }
+    },
+    "queue_ms": {
+      "p50": 2707.866,
+      "p95": 3991.076,
+      "p99": 4170.993
+    },
+    "execution_ms": {
+      "p50": 111.38,
+      "p95": 132.256,
+      "p99": 139.494
+    },
+    "total_ms": {
+      "p50": 2805.45,
+      "p95": 4096.998,
+      "p99": 4289.228
+    }
+  },
+  {
+    "success": 200,
+    "workers": 4,
+    "clients": 4,
+    "pool": 4,
+    "active_workers": 4,
+    "elapsed_s": 6.775,
+    "tasks_per_s": 29.52,
+    "resources": {
+      "platformd": {
+        "avg_cpu_pct": 17.27,
+        "peak_rss_mib": 11.47
+      },
+      "mysqld": {
+        "avg_cpu_pct": 47.23,
+        "peak_rss_mib": 168.39
+      },
+      "workers": {
+        "avg_cpu_pct": 3.1,
+        "peak_rss_mib": 24.3
+      }
+    },
+    "queue_ms": {
+      "p50": 2826.36,
+      "p95": 4928.362,
+      "p99": 5110.22
+    },
+    "execution_ms": {
+      "p50": 110.551,
+      "p95": 135.26,
+      "p99": 148.358
+    },
+    "total_ms": {
+      "p50": 2941.267,
+      "p95": 5037.372,
+      "p99": 5220.262
+    }
+  },
+  {
+    "success": 200,
+    "workers": 4,
+    "clients": 4,
+    "pool": 4,
+    "active_workers": 4,
+    "elapsed_s": 6.638,
+    "tasks_per_s": 30.13,
+    "resources": {
+      "platformd": {
+        "avg_cpu_pct": 17.18,
+        "peak_rss_mib": 11.62
+      },
+      "mysqld": {
+        "avg_cpu_pct": 48.96,
+        "peak_rss_mib": 168.08
+      },
+      "workers": {
+        "avg_cpu_pct": 3.01,
+        "peak_rss_mib": 24.32
+      }
+    },
+    "queue_ms": {
+      "p50": 2627.865,
+      "p95": 4915.143,
+      "p99": 5130.21
+    },
+    "execution_ms": {
+      "p50": 110.012,
+      "p95": 130.142,
+      "p99": 136.672
+    },
+    "total_ms": {
+      "p50": 2727.692,
+      "p95": 5028.644,
+      "p99": 5246.766
+    }
+  },
+  {
+    "success": 500,
+    "workers": 8,
+    "clients": 8,
+    "pool": 8,
+    "active_workers": 8,
+    "elapsed_s": 8.996,
+    "tasks_per_s": 55.58,
+    "resources": {
+      "platformd": {
+        "avg_cpu_pct": 33.02,
+        "peak_rss_mib": 11.96
+      },
+      "mysqld": {
+        "avg_cpu_pct": 82.6,
+        "peak_rss_mib": 170.93
+      },
+      "workers": {
+        "avg_cpu_pct": 5.67,
+        "peak_rss_mib": 48.5
+      }
+    },
+    "queue_ms": {
+      "p50": 3519.557,
+      "p95": 6371.398,
+      "p99": 6643.95
+    },
+    "execution_ms": {
+      "p50": 117.577,
+      "p95": 145.405,
+      "p99": 157.219
+    },
+    "total_ms": {
+      "p50": 3629.707,
+      "p95": 6512.418,
+      "p99": 6757.354
+    }
+  }
+]

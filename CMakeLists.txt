@@ -127,6 +127,15 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_collaboration.py --build ${CMAKE_CURRENT_BINARY_DIR})
         set_tests_properties(task_collaboration PROPERTIES TIMEOUT 180)
 
+        add_test(NAME pool_and_faults COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_faults.py --build ${CMAKE_CURRENT_BINARY_DIR})
+        set_tests_properties(pool_and_faults PROPERTIES TIMEOUT 180)
+
+        add_test(NAME task_benchmark_smoke COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/benchmark_tasks.py --build ${CMAKE_CURRENT_BINARY_DIR}
+            --tasks 24 --clients 4 --workers 3 --pool 4)
+        set_tests_properties(task_benchmark_smoke PROPERTIES TIMEOUT 180)
+
         add_test(NAME mysql_integration COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_demo.py --build ${CMAKE_CURRENT_BINARY_DIR} --verify)
         set_tests_properties(mysql_integration PROPERTIES TIMEOUT 120)

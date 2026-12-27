@@ -76,8 +76,9 @@ int main(int argc, char** argv) {
         start.set_value();
         const auto left = race_left.get();
         const auto right = race_right.get();
-        check((left.attempt_id() == job.attempt_id() && right.attempt_id() == 0) ||
-              (right.attempt_id() == job.attempt_id() && left.attempt_id() == 0), "duplicate claim");
+        check(left.attempt_id() || right.attempt_id(), "both clients skipped the only eligible attempt");
+        check(!(left.attempt_id() && right.attempt_id()), "both clients received an assignment");
+        check((left.attempt_id() ? left : right).attempt_id() == job.attempt_id(), "wrong assignment");
         const auto& winner = left.attempt_id() ? alpha : bravo;
         const auto& other = left.attempt_id() ? bravo : alpha;
         const auto update_reply = update.get();
@@ -168,6 +169,21 @@ int main(int argc, char** argv) {
               feed.events(6).state() == p::FAILED && feed.events(6).exit_code() == 17,
               "event history did not preserve state transitions across retry");
         std::cout << "PASS lost heartbeat => UNKNOWN; retained logs, isolated retry and rejected late result\n";
+
+        // Keep unrelated workers polling while two clients race for a single row.
+        for (int i = 0; i < 50; ++i) {
+            const auto candidate = successful(client, submit);
+            auto racer = std::async(std::launch::async, [&] { return successful(client, alpha); });
+            const auto b = successful(client, bravo);
+            const auto a = racer.get();
+            check(a.attempt_id() || b.attempt_id(), "both contenders skipped the eligible attempt");
+            check(!(a.attempt_id() && b.attempt_id()), "both contenders received an assignment");
+            const auto& assigned = a.attempt_id() ? a : b;
+            check(assigned.attempt_id() == candidate.attempt_id(), "unexpected attempt in race");
+            const auto& owner = a.attempt_id() ? alpha : bravo;
+            successful(client, worker_request(p::FINISH, owner, assigned.attempt_id()));
+        }
+        std::cout << "PASS 50 additional claim races, one winner each\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

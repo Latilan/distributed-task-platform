@@ -18,15 +18,15 @@ struct DatabaseConfig {
 
 class PlatformStore {
 public:
-    PlatformStore(DatabaseConfig configuration, unsigned int lease_seconds);
+    PlatformStore(const DatabaseConfig& configuration, unsigned int lease_seconds, std::size_t pool_size);
     ~PlatformStore();
     PlatformStore(const PlatformStore&) = delete;
     PlatformStore& operator=(const PlatformStore&) = delete;
     taskplatform::Reply handle(const taskplatform::Request& request);
 
 private:
-    class Impl;
-    std::unique_ptr<Impl> implementation_;
+    class Pool;
+    std::unique_ptr<Pool> pool_;
 };
 
 }  // namespace platform

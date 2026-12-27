@@ -57,9 +57,9 @@ def until(check, timeout=12):
     raise AssertionError("condition did not become true before timeout")
 
 
-def start_server(stack, build, database, trace, port=0):
+def start_server(stack, build, database, trace, port=0, pool=4):
     """Start platformd on loopback. Port zero lets Linux allocate a free port."""
-    command = [build / "platformd", database.socket, str(port), "5"]
+    command = [build / "platformd", database.socket, str(port), "5", "127.0.0.1", "2", str(pool)]
     server = stack.enter_context(managed_process(command, trace))
 
     def ready():
