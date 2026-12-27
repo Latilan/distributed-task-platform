@@ -25,9 +25,11 @@ std::string environment(const char* key, const char* fallback) {
 
 int main(int argc, char** argv) {
     try {
-        if (argc < 2 || argc > 5) {
-            throw std::invalid_argument("usage: platformd <mysql-socket> [rpc-port=7400] [lease-seconds=10] [bind=127.0.0.1]");
+        if (argc < 2 || argc > 6) {
+            throw std::invalid_argument("usage: platformd <mysql-socket> [rpc-port=7400] [lease-seconds=10] [bind=127.0.0.1] [io-threads=2]");
         }
+        const auto threads = argc >= 6 ? platform::parse_id(argv[5]) : 2;
+        if (threads > 16) throw std::out_of_range("io threads must be 1–16");
         const auto lease = argc >= 4 ? platform::parse_id(argv[3]) : 10;
         if (lease < 5 || lease > 120) throw std::out_of_range("lease seconds must be 5–120");
         platform::DatabaseConfig database{"localhost", 0, environment("PLATFORM_DB_USER", "root"),
@@ -41,8 +43,9 @@ int main(int argc, char** argv) {
             [&store](const taskplatform::Request& request) { return store.handle(request); }));
         std::signal(SIGINT, request_stop);
         std::signal(SIGTERM, request_stop);
-        std::cout << "platformd " << bind_address << ':' << server.port() << " lease=" << lease << "s" << std::endl;
-        server.run(stop);
+        std::cout << "platformd " << bind_address << ':' << server.port() << " lease=" << lease
+                  << "s io_threads=" << threads << std::endl;
+        server.run(stop, threads, platform::echo_reply);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

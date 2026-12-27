@@ -9,7 +9,7 @@
 
 namespace {
 
-void check_payloads(const platform::RpcClient& client) {
+void check_payloads(platform::RpcSession& client) {
     const std::vector<std::size_t> sizes{0, 1, 1024, 1025, 8193, 65536};
     for (const auto size : sizes) {
         taskplatform::Request request;
@@ -32,7 +32,7 @@ int main(int argc, char** argv) {
     try {
         const bool soak = argc == 4 && std::string_view(argv[3]) == "--soak";
         if (argc != 3 && !soak) throw std::invalid_argument("usage: platform_regression <IPv4> <port> [--soak]");
-        const platform::RpcClient client(argv[1], platform::parse_port(argv[2]));
+        platform::RpcSession client(platform::RpcClient(argv[1], platform::parse_port(argv[2])));
         const int rounds = soak ? 9 : 1;
         for (int round = 1; round <= rounds; ++round) {
             if (round > 1) std::this_thread::sleep_for(std::chrono::seconds(1));

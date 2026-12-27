@@ -5,13 +5,27 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstring>
+#include <stdexcept>
 
 namespace platform {
 
 NetworkBuffer::NetworkBuffer(std::size_t max_bytes)
     : limit_(max_bytes), storage_(std::min<std::size_t>(max_bytes, 1024)) {}
 
+void NetworkBuffer::consume(std::size_t count) {
+    if (count > written_ - begin_) throw std::out_of_range("consume past readable bytes");
+    begin_ += count;
+    if (begin_ == written_) begin_ = written_ = 0;
+}
+
 ssize_t NetworkBuffer::read_from(int fd) {
+    // Only compact when we need more input, never for every pipelined frame.
+    if (begin_ != 0) {
+        written_ -= begin_;
+        std::memmove(storage_.data(), storage_.data() + begin_, written_);
+        begin_ = 0;
+    }
     if (written_ == limit_) {
         errno = EMSGSIZE;
         return -1;

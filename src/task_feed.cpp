@@ -76,7 +76,8 @@ public:
     std::atomic<std::uint64_t> latest_attempt{0};
 
 private:
-    const RpcClient& client_;
+    // Only the reader uses this connection. Messages use an independent RPC.
+    RpcSession client_;
     const std::uint64_t task_;
     std::uint64_t cursor_;
 

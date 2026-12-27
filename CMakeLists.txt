@@ -42,8 +42,9 @@ add_library(platform_proto STATIC ${PROTO_SOURCE} ${PROTO_HEADER})
 target_link_libraries(platform_proto PUBLIC protobuf::libprotobuf)
 target_include_directories(platform_proto PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
 
-add_library(platform_rpc STATIC src/network_buffer.cpp src/rpc.cpp)
-target_link_libraries(platform_rpc PUBLIC platform_proto)
+find_package(Threads REQUIRED)
+add_library(platform_rpc STATIC src/network_buffer.cpp src/rpc.cpp src/reactor.cpp)
+target_link_libraries(platform_rpc PUBLIC platform_proto Threads::Threads)
 platform_target(platform_rpc)
 
 add_executable(platform_regression src/regression.cpp)
@@ -73,6 +74,16 @@ if(BUILD_TESTING)
     platform_target(rpc_test)
     add_test(NAME rpc_transport COMMAND rpc_test)
     set_tests_properties(rpc_transport PROPERTIES TIMEOUT 15)
+
+    add_executable(reactor_test tests/reactor_test.cpp)
+    target_link_libraries(reactor_test PRIVATE platform_rpc)
+    platform_target(reactor_test)
+    add_test(NAME reactor_concurrency COMMAND reactor_test)
+    set_tests_properties(reactor_concurrency PROPERTIES TIMEOUT 30)
+
+    add_executable(rpc_bench tests/rpc_bench.cpp)
+    target_link_libraries(rpc_bench PRIVATE platform_rpc)
+    platform_target(rpc_bench)
 
     add_executable(single_worker_test tests/single_worker_test.cpp)
     target_link_libraries(single_worker_test PRIVATE single_worker_store)

@@ -50,7 +50,7 @@
 先运行 `python3 scripts/run_multi_worker.py`，对照 [演练脚本](../scripts/run_multi_worker.py) 和 [调度逻辑](../src/platform_store.cpp)。按下面的顺序跟踪一次调度。
 
 1. **竞争领取**。两个 `linux` Worker 各自发送 `CLAIM`。在 `claim` 里，调度器锁定节点记录，检查名字和会话。若上次分配的响应丢了，原会话可以查回已经分配的执行。单个 Worker 一次只处理一项任务。
-2. **选择任务**。没有现有分配时，在匹配环境的待执行记录里按执行编号取一项。事务内的 `FOR UPDATE SKIP LOCKED` 会跳过其他事务已锁住的记录。服务端的 RPC 处理是单线程的，所以演练另开一个 MySQL 会话锁住队首，观察下一项先完成。由此也能看出，执行完成顺序不一定等于提交顺序。
+2. **选择任务**。没有现有分配时，在匹配环境的待执行记录里按执行编号取一项。事务内的 `FOR UPDATE SKIP LOCKED` 会跳过其他事务已锁住的记录。服务端使用一个业务线程处理数据库请求，所以演练另开一个 MySQL 会话锁住队首，观察下一项先完成。由此也能看出，执行完成顺序不一定等于提交顺序。
 3. **暂停接单**。对照 `set_draining` 和 `claim`。二者先锁定同一条节点记录，维护标记放在 `worker_drains` 表中。已经分配的任务可以继续续租，新任务等其他匹配节点领取。暂停接单的节点可以保持在线。
 4. **确认与续租**。在 [Worker::run](../src/worker.cpp) 里找到第一次 `HEARTBEAT`，看它为什么发生在启动子进程前。执行期间约每 750 毫秒续租一次。演练的租约是 5 秒，长任务运行约 8 秒，足以观察一次续租是否生效。
 5. **断联与重跑**。脚本用 `SIGSTOP` 暂停一个 Worker，它启动的测试子进程仍可能继续运行。失去心跳只能说明结果不确定。演练显式调用 `retry` 创建新执行，再用 `SIGCONT` 恢复旧进程。在 `owned_attempt`、`heartbeat`、`append_log` 和 `finish` 里找出执行 ID、节点名、会话以及状态的校验。
@@ -69,6 +69,18 @@
 
 可以自己观察一次快任务。等任务结束后再启动 `watch` 和 `events`，前者显示当前状态和日志，后者能回看排队、领取、日志及完成的先后顺序。
 
+## 步骤 7 · 跟踪一条长连接
+
+在 Cursor 里并排打开 [reactor.cpp](../src/reactor.cpp) 和 [reactor_test.cpp](../tests/reactor_test.cpp)。先看测试中的 `pipeline`。客户端先发一条需要等待的 `WATCH`，紧跟 40 条回显请求，再多发下条消息头的前两个字节。想一想，先收到的应该是哪条回复？
+
+1. **谁接收连接？** 在 `IoLoop::accept_batch` 找到 `accept4`。第一个循环兼管监听套接字，轮流选择有容量的循环。分给其他线程时，先把套接字放进对方的队列，再写 `eventfd` 唤醒它。接手的线程在 `drain` 中取出套接字，调用 `attach` 绑定到自己的 `epoll`。
+2. **如何拆出第一条请求？** 在 `receive` 看 4 字节长度头，再去 [NetworkBuffer::consume](../src/network_buffer.cpp) 看读下标。完整帧解析后只移动下标，后续帧及残缺的头仍留在缓冲区。需要继续读取时才整理空间。
+3. **为什么回显不能插队？** 一条连接同一时刻只处理一个请求。`WATCH` 经 `DispatchQueue` 送到业务线程。暂时没有变化时，`tick` 定期重新排队。等第一条响应发完，`on_socket` 才继续处理缓冲区里的回显。其他连接在此期间可以继续收发。
+4. **客户端读得很慢怎么办？** 看 `on_socket` 的 `sent` 和 `update`。写不完时保留发送位置，关注 `EPOLLOUT`，暂停读取新请求。单轮最多尝试 8 次发送。对照测试里的 `slow_reader`，观察另一个客户端能否及时收到回复。
+5. **怎样防止串包？** 连接在所属线程有独立递增编号。即使系统复用文件描述符，旧请求的迟到结果也找不到新连接。在 [RpcSession::call](../src/rpc.cpp) 中，客户端出错时也会关闭旧连接。可在 [rpc_test.cpp](../tests/rpc_test.cpp) 里看超时后的下一次调用。
+
+最后运行 `./build/rpc_bench 16 500 2`。把最后一个参数改为 1 再试一次，记录两次的 P99。想一想，网络线程增加时，哪些请求还要等同一个 MySQL 会话？
+
 ## 继续阅读完整平台
 
 跑 README 中的完整演示，记下它输出的两个编号。任务 ID 代表「我要做的事」，执行 ID 代表「具体哪一次尝试」。重跑同一个任务时，任务 ID 保持不变，执行 ID 会增加。
@@ -78,7 +90,7 @@
 | 1 | [CLI](../src/cli.cpp)、[协议定义](../proto/platform.proto) | 从 `taskctl submit linux` 找到 `SUBMIT` 请求，看环境标签如何进入请求，返回的两个 ID 如何显示。 |
 | 2 | [MySQL 表](../sql/schema.sql)、[任务数据和状态](../src/platform_store.cpp) | 跟着 `submit` 和 `claim` 看任务如何落库、怎样锁定一条待执行记录。再看 `retry` 为什么新增执行记录。 |
 | 3 | [Worker](../src/worker.cpp)、[回归程序](../src/regression.cpp) | 找到子进程启动、标准输出管道、退出码、心跳和日志偏移。对照演示里打印的 6 个数据大小。 |
-| 4 | [RPC](../src/rpc.cpp)、[网络缓冲区](../src/network_buffer.cpp) | 跟踪一次请求如何编码成长度头和 Protobuf，如何累计分段到达的数据，再从 `epoll` 事件中写回响应。 |
+| 4 | [RPC](../src/rpc.cpp)、[事件循环](../src/reactor.cpp)、[网络缓冲区](../src/network_buffer.cpp) | 跟踪一次请求如何编码成长度头和 Protobuf，如何累计分段到达的数据，再从 `epoll` 事件中写回响应。 |
 | 5 | [调度入口](../src/server.cpp)、[CLI 的 watch](../src/cli.cpp) | 状态与日志还没变化时，服务端保留这个请求。用 `watch` 观察一次真实任务从排队到结束。 |
 | 6 | [故障场景测试](../tests/scenario_test.cpp)、[启动脚本](../scripts/run_demo.py) | 看两个测试客户端同时领取时的断言，再跟到心跳停止、结果未知、创建新执行和拒绝旧回报。启动脚本另外用两个真实 Worker 完成任务。 |
 
@@ -86,7 +98,7 @@
 
 - **7 集群聊天**提供多人订阅、讨论和离线补读的思路。这里按任务 ID 订阅，按执行 ID 归档留言，用事件编号补读。消息保存在 MySQL，通过 RPC 长轮询送到各个终端。
 - **8 RPC 框架**提供 Protobuf 请求封装和方法分发的思路。这里把请求和响应都改为 4 字节网络序长度加完整消息，使用任务命令分发并设定超时。两套程序的线上协议不同，当前项目使用自己的 RPC 实现和固定地址。
-- **9 手写 Muduo**提供 epoll 事件循环和 `Buffer::readFd` 双缓冲 `readv` 的思路。当前版本把它们改写为独立的 `RpcServer` 和有大小上限的 `NetworkBuffer`，实际用于 `platformd`。事件循环目前是单线程，各条连接可以独立前进，数据库操作由这个线程同步完成。
+- **9 手写 Muduo**提供每线程一个事件循环、跨线程唤醒、非阻塞收发与双缓冲 `readv` 的思路。本项目独立实现这些机制，用 `IoLoop` 直接管理连接状态，未引入 Muduo 依赖。
 
 ### 在 Cursor 里对照课程源码
 
@@ -94,10 +106,12 @@
 
 | 想弄懂什么 | 课程源码入口 | 本项目对应位置与取舍 |
 |---|---|---|
-| 客户端如何完成一次调用 | `mprpc/src/mprpcchannel.cc` 的 `MprpcChannel::CallMethod` | [RpcClient::call](../src/rpc.cpp#L236) 同样走序列化、连接、发送和接收的顺序。这里给整个调用设定截止时间，读完响应长度和完整正文后再解析。 |
-| 服务端怎样拆包和分发 | `mprpc/src/rpcprovider.cc` 的 `RpcProvider::OnMessage` 和 `mprpc/src/rpcheader.proto` | [read_request](../src/rpc.cpp#L146) 在缓冲区积累出完整的一帧后解析 [Request](../proto/platform.proto)，再由 [PlatformStore](../src/platform_store.cpp#L159) 按任务命令分发。两边的消息格式不同。 |
-| epoll 怎样把事件交给连接 | `mymuduo/EventLoop.cc` 的 `EventLoop::loop`、`mymuduo/EPollPoller.cc` 的 `EPollPoller::poll`，以及 `mymuduo/TcpServer.cc` 的 `TcpServer::newConnection` | [RpcServer::run](../src/rpc.cpp#L283) 把接收连接、读取请求和发送响应放在一个事件循环里。课程源码还能继续追踪 `Channel` 和连接分配到 I/O 线程的过程。 |
-| `readv` 的两块缓冲各做什么 | `mymuduo/Buffer.cc` 的 `Buffer::readFd` | [NetworkBuffer::read_from](../src/network_buffer.cpp#L14) 同样先把数据读到现有空间，装不下的部分读到临时缓冲，再合并。这里还给单帧缓冲设了上限。 |
+| 客户端如何完成一次调用 | `mprpc/src/mprpcchannel.cc` 的 `MprpcChannel::CallMethod` | [RpcClient::exchange](../src/rpc.cpp) 同样走序列化、连接、发送和接收的顺序。这里给整个调用设定截止时间，读完响应长度和完整正文后再解析。 |
+| 服务端怎样拆包和分发 | `mprpc/src/rpcprovider.cc` 的 `RpcProvider::OnMessage` 和 `mprpc/src/rpcheader.proto` | [IoLoop::receive](../src/reactor.cpp) 在缓冲区积累出完整的一帧后解析 [Request](../proto/platform.proto)，再由 [PlatformStore](../src/platform_store.cpp) 按任务命令分发。两边的消息格式不同。 |
+| 连接如何分配 | `TcpServer::newConnection`、`EventLoopThreadPool::getNextLoop` | [IoLoop::accept_batch](../src/reactor.cpp) 按轮询分配，跳过已满的线程。第一个线程同时接收连接和处理部分连接的读写。 |
+| 线程之间如何交接 | `EventLoop::queueInLoop`、`EventLoop::wakeup`、`EPollPoller::poll` | [IoLoop::wake 和 drain](../src/reactor.cpp) 用队列传递新连接及业务结果，用 `eventfd` 唤醒等待中的 `epoll`。 |
+| 响应只写了一半怎么办 | `TcpConnection::handleWrite` 和输出缓冲区 | [IoLoop::on_socket](../src/reactor.cpp) 按已写字节数续发，写完就取消写事件。每条连接只保留一个待发送响应。 |
+| `readv` 的两块缓冲各做什么 | `mymuduo/Buffer.cc` 的 `Buffer::readFd` | [NetworkBuffer::read_from](../src/network_buffer.cpp) 同样先把数据读到现有空间，装不下的部分读到临时缓冲，再合并。这里还给单帧缓冲设了上限。 |
 
 先对照前两行，再看 [分段收发测试](../tests/rpc_test.cpp#L30)。它把一条请求拆开发送，最后检查收到的响应和原数据是否一致。当前平台使用 Ubuntu 安装的 Protobuf 和固定地址，课程归档里的 Protobuf 源码和 ZooKeeper 用于对照学习。
 

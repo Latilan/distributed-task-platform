@@ -14,12 +14,13 @@ python3 scripts/run_collaboration.py
 python3 scripts/run_demo.py --verify
 ```
 
-完整构建的 CTest 通过 8/8 组。另用 Debug 构建 `SINGLE_WORKER_ONLY=ON` 通过 4/4 组，跳过四组 MySQL 测试。步骤 2 的 `LOCAL_TASK_ONLY=ON` 此前通过 1/1 组。
+完整构建的 CTest 通过 9/9 组。另用 Debug 构建 `SINGLE_WORKER_ONLY=ON` 通过 5/5 组，跳过四组 MySQL 测试。步骤 2 的 `LOCAL_TASK_ONLY=ON` 此前通过 1/1 组。
 
 | 验证 | 本地结果 |
 |---|---|
 | 本机执行 | 6 个用例通过。验证参数原样传递、合并两个输出流并返回非零退出码、逐字节比较 2 MiB 二进制日志、提前关闭管道后等待退出、信号终止及程序不存在。 |
-| RPC 收发 | 将请求头和正文分段写入，验证 48 KiB 二进制回包。客户端超时后服务仍可继续响应。 |
+| RPC 收发 | 将请求头和正文分段写入，验证 48 KiB 二进制回包。会话超时后下一次调用重新建立连接，能正确收到新响应。 |
+| 网络并发 | 两个 I/O 线程都处理了请求。24 个并发客户端各复用连接 40 次，960 次逐一核对响应内容。 |
 | 单节点队列 | 验证按环境和提交顺序分配、拒绝第二个会话、同一会话重复领取、二进制日志重传、失败结果保护、租约续期与过期、64 项容量限制。 |
 | 单节点执行 | `python3 scripts/run_single_worker.py` 在临时回环端口启动内存调度服务和一个 Worker。观察到任务排队、领取、心跳、六次回显、上传 169 字节日志、退出码 0。`watch` 与 `logs` 内容一致。独立集成测试额外连续运行 3 次均通过。 |
 | 单节点失败演练（手动） | 仅将 Worker 可执行文件复制到临时空目录，在该目录缺少 `platform_regression` 时领取任务。客户端看到 `FAILED` 和退出码 127，`watch` 和 `logs` 均给出找不到文件的错误。 |
@@ -66,7 +67,38 @@ python3 scripts/run_demo.py --verify
 - 检查多页回放、从指定编号开始的持续订阅和末尾空响应。用临时触发器让事件写入失败，确认留言和通知同时回滚。另在 RPC 故障测试中核对重复领取、续租、重复日志和重复完成回报不会产生多余事件。
 - 单独在临时库中模拟旧数据升级，连续应用两次建表脚本只得到一条初始状态快照，原留言与日志仍可查询。再分 10 次各追加 16 KiB，跨页读回全部 10 个片段。持久化测试也核对了 MySQL 和调度服务重启前后的事件内容。
 
-## 小规模性能观测
+## 步骤 7 网络验证
+
+[并发测试](../tests/reactor_test.cpp) 使用真实的 TCP 套接字和可控的测试回调。
+
+- 阻塞业务线程，在另外的连接上验证两个 I/O 线程仍能完成回显。回调释放前关闭原客户端。
+- 在同一条连接连续发送延迟请求、40 条回显和下一帧的半个长度头。核对回复顺序，补发剩余的 128 KiB 请求并关闭写端，检查最后一个响应和 EOF。另用超过单帧上限的长度头验证服务端断开连接。
+- 限制接收缓冲区，暂缓读取 48 个各含 128 KiB 填充数据的响应。其他连接仍能完成请求，恢复读取后逐字节核对全部内容。
+
+用 Debug 构建对这两项网络测试启用 ASan 和 UBSan，2/2 通过。
+
+```bash
+cmake -S . -B build-asan -G Ninja -DSINGLE_WORKER_ONLY=ON -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS=-fsanitize=address,undefined
+cmake --build build-asan --target reactor_test rpc_test
+UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-asan -R 'reactor_concurrency|rpc_transport' --output-on-failure
+```
+
+### 连接复用的影响
+
+```bash
+for i in 1 2 3; do ./build/rpc_bench 16 500 2; done
+```
+
+[压测程序](../tests/rpc_bench.cpp) 在同一进程内启动服务端和客户端，通过 WSL 的 TCP 回环地址通信。服务端启用两个 I/O 线程。16 个客户端各串行调用 500 次，每次回显 256 字节并校验返回值。每轮先测短连接，再测长连接，每种模式都完成 8000 次调用。表中每项取三轮对应指标的中位数。
+
+| 同一版本的回显服务 | 吞吐量（RPC/s） | P50 | P99 |
+|---|---:|---:|---:|
+| 每次新建连接 | 14,081 | 1.105 ms | 2.038 ms |
+| 每个客户端复用连接 | 28,330 | 0.458 ms | 0.996 ms |
+
+这组条件下，复用连接的吞吐量约为短连接的 2.01 倍。两组都使用步骤 7 的网络实现，只比较建立连接的方式。回显直接在 I/O 线程处理，未涉及 MySQL、任务调度或跨机器传输。
+
+## 小规模性能观测（此前的任务基准）
 
 ```bash
 python3 scripts/run_demo.py --benchmark 40

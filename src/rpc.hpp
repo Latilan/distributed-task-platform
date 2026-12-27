@@ -32,9 +32,22 @@ public:
     taskplatform::Reply call(const taskplatform::Request& request) const;
 
 private:
+    friend class RpcSession;
+    taskplatform::Reply exchange(Socket& socket, const taskplatform::Request& request) const;
     std::string address_;
     std::uint16_t port_;
     std::chrono::milliseconds timeout_;
+};
+
+// One caller owns a session. No implicit retries after an ambiguous failure.
+class RpcSession {
+public:
+    explicit RpcSession(RpcClient client) : client_(std::move(client)) {}
+    taskplatform::Reply call(const taskplatform::Request& request);
+
+private:
+    RpcClient client_;
+    Socket socket_;
 };
 
 class RpcServer {
@@ -45,7 +58,9 @@ public:
     RpcServer(const std::string& bind_address, std::uint16_t port, Handler handler);
     RpcServer(const std::string& bind_address, std::uint16_t port, DeferredHandler handler);
     std::uint16_t port() const;
-    void run(const std::atomic<bool>& stop);
+    // Normal callbacks run serially on the calling thread. An optional stateless
+    // ECHO callback runs concurrently on the connection's I/O thread.
+    void run(const std::atomic<bool>& stop, std::size_t io_threads = 2, Handler echo = {});
 
 private:
     Socket listener_;

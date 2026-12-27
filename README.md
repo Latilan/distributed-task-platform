@@ -210,6 +210,28 @@ python3 scripts/run_collaboration.py
 
 **升级旧库**。项目启动器会执行 [schema.sql](sql/schema.sql) 并自动补建事件表和触发器。手动部署需先在项目库执行该脚本，建表账户需有创建触发器的权限。本机使用 MySQL 8.0.46 验证。旧执行会补一条升级时的状态快照，之前的日志和留言仍通过 `logs`、`comments` 查询。步骤 3 的纯内存服务仅支持原有的 `watch`，协作功能需要 MySQL 版 `platformd`。
 
+## 步骤 7 · 高性能网络层
+
+先在 WSL 的项目目录里运行下面几条命令。测试和压测会自行启动回环服务，无需启动 MySQL 或 Worker。
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build
+ctest --test-dir build -R 'rpc_transport|reactor_concurrency' --output-on-failure
+./build/rpc_bench 16 500 2
+```
+
+三个数字依次指定并发客户端数、每个客户端的调用次数、服务端 I/O 线程数。先看每行的 `replies` 是否为 8000，再比较 `short`（每次新建连接）和 `session`（复用连接）的吞吐量和 P99 延迟。两组都使用当前版本的服务端，只测 256 字节回显。详见[验证记录](docs/verification.md)。
+
+怎么用在平台里？
+
+- Worker 领取任务、续租、上传日志和提交结果时复用 TCP 连接。协作客户端单独用一条连接接收通知，发言无需等待订阅返回。传输失败后会丢弃连接，RPC 层不会自动重发未确认的请求。
+- `platformd` 默认启用 2 个 I/O 线程。按[手动操作](#手动操作)启动数据库后，可以用 `./build/platformd "$HOME/.local/state/distributed-task-platform/mysql/mysql.sock" 7400 10 127.0.0.1 4` 改用 4 个线程。最后一项可选，范围为 1 到 16。
+- 每个 I/O 线程最多管理 128 条连接。单帧正文上限为 256 KiB。每条连接按顺序处理请求，慢读时暂停后续请求，空闲约 4 秒会断开。所有线程都满时关闭新连接。业务队列最多容纳 128 个待处理请求，满时返回 `INTERNAL / server busy`。
+- 无状态回显在 I/O 线程直接完成。涉及任务和 MySQL 的操作仍由同一个业务线程串行处理。增加 I/O 线程无法消除慢查询对其他数据库请求的影响。
+
+在 Cursor 中可以按[课程 9 对照路线](docs/learning.md)追踪一条连接从建立到回包的过程。
+
 ## 运行完整平台演示
 
 在 WSL2 Ubuntu 的项目目录中安装编译和数据库依赖。开发机器已装好这些依赖。
@@ -235,7 +257,7 @@ python3 scripts/run_demo.py --benchmark 40
 ./build/local_task /usr/bin/ctest --test-dir build -R '^rpc_transport$' --output-on-failure
 ```
 
-CTest 包含本机执行、RPC 收发、单节点队列和执行、MySQL 持久化、多节点调度、任务协作与完整平台集成测试。基准命令测量固定回归任务的排队与执行耗时，结果取决于当前机器和负载。
+CTest 包含本机执行、RPC 收发、多线程网络并发、单节点队列和执行、MySQL 持久化、多节点调度、任务协作与完整平台集成测试。`run_demo.py --benchmark 40` 测量固定回归任务的排队与执行耗时，结果取决于当前机器和负载。
 
 ## 手动操作
 

@@ -76,7 +76,7 @@ int main() {
         const platform::RpcClient client("127.0.0.1", server.port());
         check(client.call(request).data() == request.data(), "large response round trip");
         send_fragments(server.port(), request);
-        const platform::RpcClient limited("127.0.0.1", server.port(), 40ms);
+        platform::RpcSession limited(platform::RpcClient("127.0.0.1", server.port(), 40ms));
         bool timed_out = false;
         try {
             limited.call(p::Request{});
@@ -85,6 +85,8 @@ int main() {
         }
         check(timed_out, "missing RPC timeout");
         check(client.call(request).data() == request.data(), "server unusable after timed-out call");
+        // A late reply on the old socket must never be used as the next response.
+        check(limited.call(request).data() == request.data(), "session did not recover after timeout");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         result = 1;

@@ -38,7 +38,7 @@ public:
         : ip_(std::move(ip)), port_(std::move(port)), name_(std::move(name)),
           environment_(std::move(environment)), session_(new_session()),
           executable_(std::filesystem::read_symlink("/proc/self/exe").parent_path() / "platform_regression"),
-          client_(ip_, platform::parse_port(port_), 900ms) {}
+          client_(platform::RpcClient(ip_, platform::parse_port(port_), 900ms)) {}
 
     void run() {
         std::uint64_t last_started = 0;
@@ -81,7 +81,7 @@ private:
     const std::string environment_;
     const std::string session_;
     const std::string executable_;
-    const platform::RpcClient client_;
+    platform::RpcSession client_;
 
     p::Request request(p::Operation operation, std::uint64_t attempt = 0) const {
         p::Request request;
@@ -93,7 +93,7 @@ private:
         return request;
     }
 
-    std::optional<p::Reply> send(const p::Request& request) const {
+    std::optional<p::Reply> send(const p::Request& request) {
         try {
             auto reply = client_.call(request);
             // Worker requests carry a session, attempt or byte offset for safe retries.
